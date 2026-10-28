@@ -18,16 +18,15 @@ export interface HostState {
 }
 
 const KEY = 'teachme.host'
-const DEFAULTS: HostState = { visible: false, layout: 'mini', width: 340, push: true, miniRight: 24, miniBottom: 24 }
+const DEFAULTS: HostState = { visible: false, layout: 'mini', width: 340, push: true, miniRight: 12, miniBottom: 12 }
 const MIN_WIDTH = 320
 const MAX_PUSH_RATIO = 0.3
-const MINI_WIDTH = 640
 const PUSH_STYLE_ID = 'teachme-push-style'
 
 const CSS_TEXT = `
 :host { all: initial; }
 .frame { position: fixed; z-index: 2147483646; border: 0; background: transparent; color-scheme: normal; display: block; }
-.frame.mini { width: min(${MINI_WIDTH}px, calc(100vw - 24px)); opacity: .96; transition: opacity .25s; }
+.frame.mini { opacity: .96; transition: opacity .25s; }
 .frame.mini.faded { opacity: .35; }
 .frame.mini:hover { opacity: 1; }
 .frame.sidebar { top: 0; right: 0; height: 100vh; box-shadow: -2px 0 12px rgba(0,0,0,.12); }
@@ -50,7 +49,9 @@ export class TeachMeHost {
   private handle: HTMLDivElement | null = null
   private bubbleEl: HTMLDivElement | null = null
   private state: HostState = { ...DEFAULTS }
-  private miniHeight = 70
+  /** 小播放列 iframe 的大小：和裡面看得到的介面一樣大（透明的地方不擋原網頁的滑鼠） */
+  private miniWidth = 520
+  private miniHeight = 64
   private fadeTimer = 0
 
   constructor(private frameSrc: () => Promise<string>, private notifyLayout: (layout: Layout | 'hidden') => void) {
@@ -120,9 +121,10 @@ export class TeachMeHost {
     this.save()
   }
 
-  /** 小播放列展開提問框或答案卡時，iframe 要長高 */
-  setMiniHeight(h: number): void {
-    this.miniHeight = Math.max(48, Math.min(h, innerHeight - 40))
+  /** 小播放列的介面大小變了（展開提問框、答案卡）：iframe 跟著變，往上長 */
+  setMiniSize(w: number, h: number): void {
+    this.miniWidth = Math.max(200, Math.min(w, innerWidth - 16))
+    this.miniHeight = Math.max(40, Math.min(h, innerHeight - 16))
     this.apply()
   }
 
@@ -141,10 +143,10 @@ export class TeachMeHost {
       f.classList.toggle('mini', this.state.layout === 'mini')
       f.classList.toggle('sidebar', this.state.layout === 'sidebar')
       if (this.state.layout === 'mini') {
-        const w = Math.min(MINI_WIDTH, innerWidth - 24)
-        const right = Math.max(8, Math.min(this.state.miniRight, innerWidth - w - 8))
-        const bottom = Math.max(8, Math.min(this.state.miniBottom, innerHeight - this.miniHeight - 8))
-        Object.assign(f.style, { right: `${right}px`, bottom: `${bottom}px`, top: '', height: `${this.miniHeight}px`, width: '' })
+        const w = this.miniWidth
+        const right = Math.max(0, Math.min(this.state.miniRight, innerWidth - w))
+        const bottom = Math.max(0, Math.min(this.state.miniBottom, innerHeight - this.miniHeight))
+        Object.assign(f.style, { right: `${right}px`, bottom: `${bottom}px`, top: '', height: `${this.miniHeight}px`, width: `${w}px` })
       } else {
         push = this.state.push ? this.pushWidth() : 0
         const w = push || Math.max(MIN_WIDTH, Math.min(this.state.width, innerWidth * 0.9))

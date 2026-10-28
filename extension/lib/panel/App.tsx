@@ -225,6 +225,11 @@ export default function App() {
 
   // ---------- 頁面上的容器 ----------
   const hostCall = (action: HostAction) => tab && void toPage(tab.id, tab.url, { tm: 'host', action })
+  // 換分頁資訊時才換一個新的函式（小播放列收到新的就會重報大小）
+  const miniSize = useCallback(
+    (width: number, height: number) => tab && void toPage(tab.id, tab.url, { tm: 'host', action: { type: 'miniSize', width, height } }),
+    [tab?.id, tab?.url]
+  )
   useEffect(() => {
     document.documentElement.classList.toggle('mini-layout', layout === 'mini')
   }, [layout])
@@ -399,7 +404,7 @@ export default function App() {
         }}
         onClose={() => hostCall({ type: 'hide' })}
         onDragStart={(x, y) => hostCall({ type: 'drag', kind: 'move', x, y })}
-        onHeight={(h) => hostCall({ type: 'miniHeight', height: h })}
+        onSize={miniSize}
       />
     )
   }

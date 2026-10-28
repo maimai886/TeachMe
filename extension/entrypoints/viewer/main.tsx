@@ -200,7 +200,7 @@ void chrome.tabs.getCurrent().then((me) => {
       const a = msg.action
       if (a.type === 'layout') host.setLayout(a.layout)
       else if (a.type === 'push') host.setPush(a.push)
-      else if (a.type === 'miniHeight') host.setMiniHeight(a.height)
+      else if (a.type === 'miniSize') host.setMiniSize(a.width, a.height)
       else if (a.type === 'drag') host.drag(a.kind, a.x, a.y)
       else if (a.type === 'hide') host.hide()
       else if (a.type === 'toggle') host.toggle()

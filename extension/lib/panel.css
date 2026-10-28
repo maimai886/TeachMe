@@ -56,7 +56,10 @@
 html.mini-layout { color-scheme: normal; }
 html.mini-layout, html.mini-layout body, html.mini-layout #root { background: transparent !important; }
 html.mini-layout #root { height: auto; }
-.mini { display: flex; flex-direction: column; gap: 6px; padding: 8px; }
+/* 寬度用內容自己的寬度（不被 iframe 撐開），量出來再告訴頁面把 iframe 調成一樣大 */
+.mini { display: inline-flex; flex-direction: column; align-items: flex-end; gap: 6px; padding: 6px; width: max-content; }
+.mini > * { box-sizing: border-box; }
+.mini .askbox-wrap, .mini .mini-card { width: min(420px, 100%); }
 .mini-bar {
   display: flex; align-items: center; gap: 2px; height: 52px; padding: 0 6px 0 4px; background: var(--surface);
   border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
@@ -68,7 +71,7 @@ html.mini-layout #root { height: auto; }
 .mini-mode button { height: 26px; padding: 0 8px; font-size: 12px; }
 .mini-rate { height: 30px; padding: 0 8px; font-size: 13px; font-variant-numeric: tabular-nums; font-weight: 700; }
 .mini-interpret { height: 30px; padding: 0 10px; font-size: 13px; }
-.mini-status { flex: 1; min-width: 0; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 4px; }
+.mini-status { max-width: 120px; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 4px; }
 .mini-card {
   position: relative; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 10px 34px 10px 12px;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14); font-size: 14px; line-height: 1.6; max-height: 220px; overflow: auto;

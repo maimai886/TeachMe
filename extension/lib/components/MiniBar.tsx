@@ -33,7 +33,8 @@ export function MiniBar(props: {
   onExpand: () => void
   onClose: () => void
   onDragStart: (x: number, y: number) => void
-  onHeight: (h: number) => void
+  /** 看得到的介面有多大（iframe 就設成這麼大，透明的地方才不會擋住原網頁） */
+  onSize: (w: number, h: number) => void
 }) {
   const { st } = props
   const [asking, setAsking] = useState(false)
@@ -42,13 +43,31 @@ export function MiniBar(props: {
   const playing = st.status === 'playing' || st.status === 'waiting'
   const showQa = qaOpen && !!st.qa && ['asking', 'answering', 'paused'].includes(st.status)
 
-  // 內容高度變了（展開提問框、答案卡），通知頁面調整 iframe 高度
+  // 介面大小變了（展開提問框、答案卡）：通知頁面把 iframe 調成一樣大。
+  // 用 ref 拿最新的回呼（第一次畫的時候面板可能還不知道自己在哪個分頁，舊的回呼送不出去）
+  const onSize = useRef(props.onSize)
+  onSize.current = props.onSize
+  const lastSize = useRef('')
+  const report = () => {
+    const el = ref.current
+    if (!el) return
+    const r = el.getBoundingClientRect()
+    const key = `${Math.ceil(r.width)}x${Math.ceil(r.height)}`
+    if (key === lastSize.current) return
+    lastSize.current = key
+    onSize.current(Math.ceil(r.width), Math.ceil(r.height))
+  }
   useEffect(() => {
     if (!ref.current) return
-    const ro = new ResizeObserver(() => props.onHeight(Math.ceil(ref.current!.getBoundingClientRect().height) + 2))
+    const ro = new ResizeObserver(report)
     ro.observe(ref.current)
     return () => ro.disconnect()
   }, [])
+  // 分頁資訊晚到時（回呼換了）再報一次
+  useEffect(() => {
+    lastSize.current = ''
+    report()
+  }, [props.onSize])
   useEffect(() => setQaOpen(true), [st.qa?.question])
 
   const nextRate = () => {
