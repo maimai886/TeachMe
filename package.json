@@ -10,25 +10,34 @@
     "prebuild": "node scripts/copy-pdfjs-assets.mjs",
     "build": "electron-vite build",
     "start": "electron-vite preview",
-    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json"
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "ext:dev": "wxt",
+    "ext:build": "node scripts/copy-pdfjs-assets.mjs extension/public/pdfjs && wxt build",
+    "ext:typecheck": "wxt prepare && tsc --noEmit -p tsconfig.ext.json",
+    "postinstall": "wxt prepare"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.3.0",
     "@google/genai": "^2.31.0",
     "@mozilla/readability": "^0.6.0",
+    "mammoth": "^1.13.0",
     "openai": "^7.45.1",
+    "opencc-js": "^1.4.2",
     "pdfjs-dist": "^6.4.299",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@types/chrome": "^0.3.7",
     "@types/node": "^26.6.5",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.1.2",
+    "@wxt-dev/module-react": "^1.2.2",
     "electron": "^45.0.0",
     "electron-vite": "^6.0.0",
     "typescript": "^5.9.3",
-    "vite": "^8.3.5"
+    "vite": "^8.3.5",
+    "wxt": "^0.21.5"
   }
 }

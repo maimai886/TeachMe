@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+  <head>
+    <meta charset="UTF-8" />
+    <title>TeachMe：允許麥克風</title>
+    <style>
+      body { font-family: -apple-system, 'PingFang TC', sans-serif; display: grid; place-items: center; height: 100vh; margin: 0; background: #f5f5f7; color: #1d1d1f; }
+      @media (prefers-color-scheme: dark) { body { background: #161618; color: #f2f2f4; } }
+      .card { max-width: 420px; padding: 28px; border-radius: 18px; background: rgba(127,127,127,.08); text-align: center; line-height: 1.6; }
+      button { font: inherit; padding: 10px 20px; border-radius: 10px; border: none; background: #4f5bd5; color: #fff; font-weight: 600; cursor: pointer; }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h2>允許 TeachMe 使用麥克風</h2>
+      <p id="msg">側邊面板沒辦法直接跳出授權視窗，所以在這裡允許一次，之後就能用講的提問。</p>
+      <button id="btn">允許麥克風</button>
+    </div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

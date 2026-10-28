@@ -1,0 +1,465 @@
+// TeachMe 控制台（Side Panel）：跟著目前的分頁，抽正文、選解讀範圍、開始解讀（只有按下去才呼叫 AI）、
+// 播放、字幕、分析結果、提問、設定都在這裡。
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import type { CostEstimate, ImageNote, Interpretation, InterpretProgress, InterpretRequest, KeyStatus, LectureItem, PageContent, Scope, Segment } from '../../lib/shared/types'
+import { pageKey } from '../../lib/shared/url'
+import { api } from '../../lib/api'
+import { isViewerUrl, toPage, type ExtractResult, type FromPage, type HighlightCmd } from '../../lib/messages'
+import { LessonPlayer, type PlayerState } from '../../lib/engine/player'
+import { originalItems } from '../../lib/engine/original'
+import { DEFAULT_PREFS, lessonOptions, loadPrefs, savePrefs, type PlaybackPrefs } from '../../lib/engine/prefs'
+import { pickVoice, Speaker } from '../../lib/engine/speech'
+import { PlayerBar } from '../../lib/components/PlayerBar'
+import { ModeSwitch, PlaybackSettings } from '../../lib/components/PlaybackSettings'
+import { AskBox, ImagesCard, InterpretCard, NowCard, QaCard, SummaryCard } from '../../lib/components/Panel'
+import { Settings } from '../../lib/components/Settings'
+import { IconRefresh, IconSettings } from '../../lib/components/Icons'
+
+const WEB_SEGMENTER_VERSION = 5
+const IDLE: PlayerState = { status: 'idle', index: 0, part: 'script', sentence: null, word: null, qa: null, answerWord: null, error: null }
+const noop = () => () => {}
+
+function hash(s: string): string {
+  let h = 5381
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0
+  return (h >>> 0).toString(36)
+}
+
+/** 測試時可以用 sidepanel.html?tabId=123 指定要控制的分頁 */
+const fixedTab = Number(new URLSearchParams(location.search).get('tabId')) || null
+
+export default function App() {
+  const [tab, setTab] = useState<{ id: number; url?: string } | null>(null)
+  const [page, setPage] = useState<PageContent | null>(null)
+  const [pageState, setPageState] = useState<'loading' | 'ready' | 'unsupported' | 'error'>('loading')
+  const [pageError, setPageError] = useState<string | null>(null)
+  const [prefs, setPrefs] = useState<PlaybackPrefs>(DEFAULT_PREFS)
+  const prefsRef = useRef(prefs)
+  prefsRef.current = prefs
+  const [keyStatus, setKeyStatus] = useState<KeyStatus | null>(null)
+  const [fake, setFake] = useState(false)
+  const [result, setResult] = useState<Interpretation>({})
+  const [complete, setComplete] = useState<Scope[]>([])
+  const [estimate, setEstimate] = useState<CostEstimate | null>(null)
+  const [running, setRunning] = useState(false)
+  const [progress, setProgress] = useState(0)
+  const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [showSettings, setShowSettings] = useState(false)
+  const [asking, setAsking] = useState(false)
+  const [player, setPlayer] = useState<LessonPlayer | null>(null)
+  const playerRef = useRef<LessonPlayer | null>(null)
+  const portRef = useRef<chrome.runtime.Port | null>(null)
+  const tabRef = useRef(tab)
+  tabRef.current = tab
+  const st = useSyncExternalStore(player?.subscribe ?? noop, player?.getState ?? (() => IDLE))
+
+  const noAi = !!keyStatus && !keyStatus.hasKey
+  const mode = noAi ? 'original' : prefs.mode
+
+  // ---------- 初始化：設定、金鑰、目前的分頁 ----------
+  useEffect(() => {
+    void loadPrefs().then(setPrefs)
+    void api.getKeyStatus().then(setKeyStatus)
+    void api.isFake().then(setFake)
+    const pick = async () => {
+      if (fixedTab) {
+        const t = await chrome.tabs.get(fixedTab)
+        return setTab({ id: fixedTab, url: t.url })
+      }
+      const [t] = await chrome.tabs.query({ active: true, currentWindow: true })
+      if (t?.id) setTab({ id: t.id, url: t.url })
+    }
+    void pick()
+    if (fixedTab) return
+    const onActivated = (info: { tabId: number }) => void chrome.tabs.get(info.tabId).then((t) => setTab({ id: info.tabId, url: t.url }))
+    const onUpdated = (id: number, info: { status?: string }, t: chrome.tabs.Tab) => {
+      if (id === tabRef.current?.id && info.status === 'complete') setTab({ id, url: t.url })
+    }
+    chrome.tabs.onActivated.addListener(onActivated)
+    chrome.tabs.onUpdated.addListener(onUpdated)
+    return () => {
+      chrome.tabs.onActivated.removeListener(onActivated)
+      chrome.tabs.onUpdated.removeListener(onUpdated)
+    }
+  }, [])
+
+  // ---------- 抽正文（不花錢）、讀已經解讀過的部分 ----------
+  const stopInterpret = () => {
+    portRef.current?.disconnect()
+    portRef.current = null
+    setRunning(false)
+  }
+
+  const loadPage = useCallback(async (t: { id: number; url?: string }) => {
+    stopInterpret()
+    playerRef.current?.dispose()
+    playerRef.current = null
+    setPlayer(null)
+    setPage(null)
+    setResult({})
+    setComplete([])
+    setError(null)
+    setNotice(null)
+    setPageError(null)
+    if (!t.url || (!/^(https?|file):/.test(t.url) && !isViewerUrl(t.url))) return setPageState('unsupported')
+    setPageState('loading')
+    const r = await toPage<ExtractResult>(t.id, t.url, { tm: 'extract' })
+    if (!r) {
+      setPageState('error')
+      return setPageError('讀不到這個頁面。重新整理頁面後再試一次（剛裝好擴充時，已經開著的分頁要重新整理）。')
+    }
+    if (!r.segments.length) {
+      setPageState('error')
+      return setPageError(r.error ? `抽正文失敗：${r.error}` : '這個頁面找不到可以唸的文字（可能要先登入）。')
+    }
+    const p: PageContent = {
+      docKey: r.docKey ?? `web-${hash(pageKey(r.url))}-s${WEB_SEGMENTER_VERSION}`,
+      url: r.url,
+      title: r.title,
+      segments: r.segments
+    }
+    setPage(p)
+    setPageState('ready')
+  }, [])
+
+  useEffect(() => {
+    if (tab) void loadPage(tab)
+  }, [tab?.id, tab?.url, loadPage])
+
+  // 頁面送來的訊息：網址變了、點了原文、按了暫停鍵
+  useEffect(() => {
+    const onMsg = (msg: FromPage, sender: chrome.runtime.MessageSender) => {
+      if (!msg || !('tm' in msg) || sender.tab?.id !== tabRef.current?.id) return
+      if (msg.tm === 'page-changed') void loadPage({ id: tabRef.current!.id, url: msg.url })
+      else if (msg.tm === 'jump') playerRef.current?.jumpTo(msg.segId, msg.offset)
+      else if (msg.tm === 'toggle') playerRef.current?.toggle()
+    }
+    chrome.runtime.onMessage.addListener(onMsg)
+    return () => chrome.runtime.onMessage.removeListener(onMsg)
+  }, [loadPage])
+
+  // ---------- 播放清單 ----------
+  const request = (scopes: Scope[], selectedIds?: string[]): InterpretRequest | null =>
+    page && { docKey: page.docKey, title: page.title, segments: page.segments, scopes, options: lessonOptions(prefsRef.current), selectedIds }
+
+  const playlist = (r: Interpretation): LectureItem[] => {
+    if (!page) return []
+    if (mode === 'original') return originalItems(page.segments)
+    if (r.items?.length) return r.items
+    return r.selection ?? []
+  }
+
+  // 頁面、講法、風格變了：重建播放引擎，讀已經解讀過的部分（不呼叫 AI）
+  useEffect(() => {
+    if (!page || !tab) return
+    let cancelled = false
+    const segs = new Map(page.segments.map((s) => [s.id, s]))
+    const order = new Map(page.segments.map((s, i) => [s.id, i]))
+    const p = new LessonPlayer({
+      title: page.title,
+      segments: segs,
+      order,
+      highlight: (cmd: HighlightCmd) => void toPage(tab.id, tab.url, { tm: 'highlight', cmd })
+    })
+    p.prefs = prefsRef.current
+    void (async () => {
+      const voices = await Speaker.voices()
+      p.voices = { tw: pickVoice(voices, prefsRef.current.voiceTW, false), cn: pickVoice(voices, prefsRef.current.voiceCN, true) }
+      const req = request(prefsRef.current.scopes)
+      const loaded = req ? ((await chrome.runtime.sendMessage({ bg: 'load', req })) as { result: Interpretation; complete: Scope[] }) : null
+      if (cancelled) return
+      const r = loaded?.result ?? {}
+      setResult(r)
+      setComplete(loaded?.complete ?? [])
+      p.setItems(mode === 'original' ? originalItems(page.segments) : (r.items?.length ? r.items : (r.selection ?? [])), false)
+      playerRef.current?.dispose()
+      playerRef.current = p
+      ;(window as unknown as { __tmPlayer: LessonPlayer }).__tmPlayer = p // 除錯用
+      setPlayer(p)
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [page, mode, prefs.style, prefs.detail, prefs.customStyle])
+
+  useEffect(() => {
+    if (player) {
+      player.prefs = prefs
+    }
+  }, [prefs, player])
+
+  // 頁面上的點擊和暫停鍵只在播放中／暫停時有作用
+  useEffect(() => {
+    if (!tab) return
+    void toPage(tab.id, tab.url, { tm: 'state', active: st.status !== 'idle', toggleKey: prefs.toggleKey })
+  }, [st.status !== 'idle', prefs.toggleKey, tab])
+
+  // ---------- 費用估算（不呼叫 AI） ----------
+  useEffect(() => {
+    if (!page || mode !== 'explain') return setEstimate(null)
+    const req = request(prefs.scopes)
+    if (!req) return
+    let cancelled = false
+    void chrome.runtime.sendMessage({ bg: 'estimate', req }).then((e: CostEstimate) => !cancelled && setEstimate(e))
+    return () => {
+      cancelled = true
+    }
+  }, [page, mode, prefs.scopes, prefs.style, prefs.detail, prefs.customStyle, keyStatus, running])
+
+  // ---------- 開始解讀（唯一會呼叫 AI 的地方） ----------
+  const startInterpret = async () => {
+    if (!page || !tab) return
+    setError(null)
+    setNotice(null)
+    let selectedIds: string[] | undefined
+    if (prefs.scopes.includes('selection')) {
+      selectedIds = (await toPage<string[]>(tab.id, tab.url, { tm: 'selection' })) ?? []
+      if (!selectedIds.length) return setError('「只解讀選取的部分」要先在網頁上反白一段文字')
+    }
+    const req = request(prefs.scopes, selectedIds)!
+    if (prefs.scopes.includes('images') && isViewerUrl(tab.url)) req.images = (await toPage<Record<string, string>>(tab.id, tab.url, { tm: 'images' })) ?? undefined
+    const port = chrome.runtime.connect({ name: 'interpret' })
+    portRef.current = port
+    setRunning(true)
+    setProgress(0)
+    port.onMessage.addListener((m: InterpretProgress | { finished: true }) => {
+      if ('finished' in m) {
+        setRunning(false)
+        portRef.current = null
+        port.disconnect()
+        return
+      }
+      setResult(m.result)
+      setProgress(m.progress)
+      if (m.error) setError(m.error)
+      if (m.notice) setNotice(m.notice)
+      if (m.done) setComplete((c) => (c.includes(m.scope) ? c : [...c, m.scope]))
+      const items = playlist(m.result)
+      playerRef.current?.setItems(items, !m.done || m.scope !== 'paragraphs')
+    })
+    port.onDisconnect.addListener(() => {
+      setRunning(false)
+      playerRef.current?.setItems(playlist(resultRef.current), false)
+    })
+    port.postMessage(req)
+  }
+  const resultRef = useRef(result)
+  resultRef.current = result
+
+  // ---------- 設定 ----------
+  const changePrefs = (next: PlaybackPrefs) => {
+    setPrefs(next)
+    prefsRef.current = next
+    savePrefs(next)
+    if (player) {
+      player.prefs = next
+      void Speaker.voices().then((voices) => {
+        player.voices = { tw: pickVoice(voices, next.voiceTW, false), cn: pickVoice(voices, next.voiceCN, true) }
+        player.applyVoiceChange()
+      })
+    }
+  }
+
+  const togglePlay = async () => {
+    if (!player) return
+    if (st.status === 'idle') {
+      if (!player.voices.tw && !player.voices.cn) {
+        const voices = await Speaker.voices()
+        player.voices = { tw: pickVoice(voices, prefs.voiceTW, false), cn: pickVoice(voices, prefs.voiceCN, true) }
+      }
+      await player.speaker.calibrate(player.voices.tw)
+      if (player.voices.cn) await player.speaker.calibrate(player.voices.cn)
+    }
+    player.toggle()
+  }
+
+  // 面板裡的空白鍵（不在輸入框時）
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!player || showSettings) return
+      if ((e.target as HTMLElement).closest('input, textarea, select, [contenteditable]')) return
+      if (e.key === prefs.toggleKey) {
+        e.preventDefault()
+        void togglePlay()
+      } else if (st.status === 'idle') return
+      else if (e.key === 'ArrowRight') player.next()
+      else if (e.key === 'ArrowLeft') player.prev()
+      else if (e.key === '/') {
+        e.preventDefault()
+        player.pause()
+        setAsking(true)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  })
+
+  const showFigure = (id: string) => tab && void toPage(tab.id, tab.url, { tm: 'highlight', cmd: { segId: id, scroll: true } })
+  const playNote = (n: ImageNote) => {
+    showFigure(n.sourceId)
+    player?.playOnce({ sourceId: n.sourceId, script: n.explanation, extra: '' })
+  }
+  const playSummary = () => {
+    if (!result.summary) return
+    const text = [...result.summary.points.map((p, i) => `第${i + 1}，${p}`), result.summary.conclusion].filter(Boolean).join('。')
+    player?.playOnce({ sourceId: '', script: text.replace(/。+/g, '。'), extra: '' })
+  }
+
+  const items = player?.lectureItems ?? []
+  const item = items[st.index]
+  const pageStatus = running
+    ? '解讀中…'
+    : mode === 'original'
+      ? '原文朗讀（不用 AI）'
+      : complete.length
+        ? `已解讀：${complete.map((s) => ({ summary: '重點', paragraphs: '逐段', images: '圖片', selection: '選取' })[s]).join('、')}`
+        : '新頁面，尚未解讀'
+  const canPlay = !!player && items.length > 0
+
+  return (
+    <div className="panel-app">
+      <header className="p-header">
+        <div className="p-title" title={page?.url}>
+          <b>{page?.title || 'TeachMe'}</b>
+          <span className="muted small">{page ? pageStatus : ''}</span>
+        </div>
+        {fake && <span className="mode-chip test">測試模式</span>}
+        {page && (
+          <button className="icon-btn small" onClick={() => tab && void loadPage(tab)} title="重新抓這頁的內容（不花錢）" aria-label="重新抓">
+            <IconRefresh />
+          </button>
+        )}
+        <button className="icon-btn" onClick={() => setShowSettings(true)} title="AI 設定" aria-label="AI 設定">
+          <IconSettings />
+        </button>
+      </header>
+
+      <main className="p-body">
+        {pageState === 'unsupported' && (
+          <div className="empty-state">
+            <p>這個頁面不能用（瀏覽器內建頁面）。打開一般網頁，或開啟本機的 PDF／Word 檔。</p>
+            <button className="btn primary" onClick={() => void chrome.runtime.sendMessage({ bg: 'openViewer' })}>
+              開啟本機檔案
+            </button>
+          </div>
+        )}
+        {pageState === 'loading' && <div className="empty-state"><div className="spinner" /> 正在讀這一頁…</div>}
+        {pageState === 'error' && <div className="banner error">{pageError}</div>}
+        {page && (
+          <>
+            {tab?.url && /\.pdf(\?|#|$)/i.test(tab.url) && !isViewerUrl(tab.url) && (
+              <div className="banner notice">
+                這是 PDF。
+                <button className="link" onClick={() => void chrome.runtime.sendMessage({ bg: 'openViewer', src: tab.url, tabId: tab.id })}>
+                  用 TeachMe 開啟
+                </button>
+              </div>
+            )}
+            {noAi && (
+              <div className="banner warn ai-banner">
+                <span>未設定 AI，目前逐字朗讀原文</span>
+                <button className="btn primary small-btn" onClick={() => setShowSettings(true)}>
+                  設定 AI
+                </button>
+              </div>
+            )}
+            <div className="mode-row">
+              <ModeSwitch mode={mode} noAi={noAi} onChange={(m) => changePrefs({ ...prefs, mode: m })} />
+            </div>
+            {mode === 'explain' && (
+              <InterpretCard
+                scopes={prefs.scopes}
+                onScopes={(s) => changePrefs({ ...prefs, scopes: s })}
+                estimate={estimate}
+                running={running}
+                progress={progress}
+                error={error}
+                hasSelection
+                onStart={() => void startInterpret()}
+                onStop={stopInterpret}
+              />
+            )}
+            {notice && <div className="banner notice">{notice}</div>}
+            {st.error && <div className="banner error">{st.error}</div>}
+            {asking && (
+              <AskBox
+                busy={st.status === 'asking'}
+                onClose={() => setAsking(false)}
+                onSubmit={(q) => {
+                  void player?.ask(q, { style: prefs.style, customStyle: prefs.customStyle })
+                  setAsking(false)
+                }}
+              />
+            )}
+            <QaCard st={st} />
+            {st.status !== 'idle' && (
+              <NowCard
+                st={st}
+                item={item}
+                waiting={st.status === 'waiting'}
+                traditional={prefs.subtitleTraditional}
+                onPick={(s, part) => player?.jumpToSentence(s, part)}
+              />
+            )}
+            {mode === 'explain' && result.summary && <SummaryCard summary={result.summary} onPlay={playSummary} />}
+            {mode === 'explain' && result.images && result.images.length > 0 && (
+              <ImagesCard notes={result.images} onShow={showFigure} onPlay={playNote} />
+            )}
+            {st.status === 'idle' && (
+              <section className="card empty-card">
+                <div className="card-label">怎麼用</div>
+                <p>
+                  {mode === 'original'
+                    ? `找到 ${items.length} 段。按下方 ▶ 開始逐字朗讀。`
+                    : items.length
+                      ? `${items.length} 段解說準備好了，按下方 ▶ 開始。`
+                      : '選好解讀範圍按「開始解讀」，第一批回來就能開始播。'}
+                </p>
+                <ul className="tips">
+                  <li><kbd>{prefs.toggleKey === ' ' ? '空白鍵' : prefs.toggleKey.toUpperCase()}</kbd> 暫停／繼續（網頁上也可以）</li>
+                  <li>點原文的段落，從那裡開始唸</li>
+                  <li><kbd>/</kbd> 提問，🎤 可以用講的</li>
+                </ul>
+              </section>
+            )}
+          </>
+        )}
+      </main>
+
+      {page && (
+        <PlayerBar
+          status={st.status}
+          index={st.index}
+          total={items.length}
+          segmentCount={page.segments.length}
+          generating={running ? progress : null}
+          canStart={canPlay || running}
+          onToggle={() => void togglePlay()}
+          onPrev={() => player?.prev()}
+          onNext={() => player?.next()}
+          onSeek={(i) => player?.seek(i)}
+          onAsk={() => {
+            player?.pause()
+            setAsking(true)
+          }}
+        >
+          <PlaybackSettings prefs={prefs} noAi={noAi} onChange={changePrefs} />
+        </PlayerBar>
+      )}
+
+      {showSettings && (
+        <Settings
+          keyStatus={keyStatus}
+          onKeyStatus={setKeyStatus}
+          onClose={() => {
+            setShowSettings(false)
+            void api.getKeyStatus().then(setKeyStatus)
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+export type { Segment }

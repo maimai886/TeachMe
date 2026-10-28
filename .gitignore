@@ -6,3 +6,6 @@ out/
 .DS_Store
 *.log
 src/renderer/public/pdfjs/
+.wxt/
+.output/
+extension/public/pdfjs/
