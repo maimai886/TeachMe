@@ -28,15 +28,18 @@ async function readJson<T>(path: string): Promise<T | null> {
 
 const safeName = (docKey: string) => docKey.replace(/[^a-zA-Z0-9_-]/g, '_')
 
-export async function loadLecture(docKey: string): Promise<Lecture | null> {
-  const l = await readJson<Lecture>(join(lectureDir(), `${safeName(docKey)}.json`))
+/** 一份文件的一個變體（語氣、AI 來源…）存成一個檔 */
+const lecturePath = (docKey: string, variant: string) => join(lectureDir(), `${safeName(`${docKey}--${variant}`)}.json`)
+
+export async function loadLecture(docKey: string, variant: string): Promise<Lecture | null> {
+  const l = await readJson<Lecture>(lecturePath(docKey, variant))
   // 測試模式的假講稿和真的講稿互不沿用
   return l && (l.model === FAKE_MODEL) === FAKE_LLM ? l : null
 }
 
 export async function saveLecture(lecture: Lecture): Promise<void> {
   await mkdir(lectureDir(), { recursive: true })
-  await writeJson(join(lectureDir(), `${safeName(lecture.docKey)}.json`), lecture)
+  await writeJson(lecturePath(lecture.docKey, lecture.variant), lecture)
 }
 
 interface Settings {

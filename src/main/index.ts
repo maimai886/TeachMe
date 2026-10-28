@@ -1,10 +1,13 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
-import type { AskRequest, GenerateRequest, Lecture, LectureProgress, OpenedFile, ViewBounds } from '@shared/types'
+import type { AskRequest, GenerateRequest, Lecture, LectureProgress, LectureStyle, OpenedFile, ViewBounds } from '@shared/types'
 import { answerQuestion, chunkSegments, friendlyError, generateChunk, SCRIPT_MODEL } from './claude'
 import { FAKE_LLM, FAKE_MODEL, loadLecture, resolveApiKey, saveLecture, setSettingsKey } from './store'
 import { WebHost } from './web'
+
+/** 快取變體：換語氣就是另一份講稿 */
+const variantOf = (style: LectureStyle) => style
 
 let win: BrowserWindow | null = null
 let web: WebHost | null = null
@@ -48,7 +51,8 @@ async function generate(req: GenerateRequest): Promise<void> {
   running.set(req.docKey, ctrl)
 
   const { key } = await resolveApiKey()
-  const cached = await loadLecture(req.docKey)
+  const variant = variantOf(req.style)
+  const cached = await loadLecture(req.docKey, variant)
   // 網頁內容改過（指紋不同）：舊講稿的段落對不上，重來
   const existing = cached && cached.fingerprint === req.fingerprint ? cached : null
   const lecture: Lecture = existing ?? {
@@ -59,10 +63,12 @@ async function generate(req: GenerateRequest): Promise<void> {
     complete: false,
     model: FAKE_LLM ? FAKE_MODEL : SCRIPT_MODEL,
     updatedAt: new Date().toISOString(),
-    fingerprint: req.fingerprint
+    fingerprint: req.fingerprint,
+    style: req.style,
+    variant
   }
   if (!key) {
-    send({ docKey: req.docKey, lecture, progress: 0, error: '還沒設定 Claude API 金鑰（右上角「設定」）' })
+    send({ docKey: req.docKey, style: req.style, lecture, progress: 0, error: '還沒設定 Claude API 金鑰（右上角「設定」）' })
     return
   }
 
@@ -82,6 +88,7 @@ async function generate(req: GenerateRequest): Promise<void> {
         chunk,
         isFirst: lecture.items.length === 0 && firstIdx === 0,
         previous: req.segments.slice(Math.max(0, firstIdx - 2), firstIdx),
+        style: req.style,
         signal: ctrl.signal
       })
       lecture.items.push(...items)
@@ -91,14 +98,14 @@ async function generate(req: GenerateRequest): Promise<void> {
       lecture.complete = covered.size >= req.segments.length
       lecture.updatedAt = new Date().toISOString()
       await saveLecture(lecture)
-      send({ docKey: req.docKey, lecture, progress: covered.size / total })
+      send({ docKey: req.docKey, style: req.style, lecture, progress: covered.size / total })
     }
     lecture.complete = true
     await saveLecture(lecture)
-    send({ docKey: req.docKey, lecture, progress: 1 })
+    send({ docKey: req.docKey, style: req.style, lecture, progress: 1 })
   } catch (e) {
     if (ctrl.signal.aborted) return
-    send({ docKey: req.docKey, lecture, progress: covered.size / total, error: `產生講稿失敗：${friendlyError(e)}` })
+    send({ docKey: req.docKey, style: req.style, lecture, progress: covered.size / total, error: `產生講稿失敗：${friendlyError(e)}` })
   } finally {
     if (running.get(req.docKey) === ctrl) running.delete(req.docKey)
   }
@@ -113,8 +120,8 @@ ipcMain.handle('file:open', async (): Promise<OpenedFile | null> => {
   const data = await readFile(r.filePaths[0])
   return { name: basename(r.filePaths[0]), data: new Uint8Array(data) }
 })
-ipcMain.handle('lecture:load', async (_e, docKey: string, fingerprint?: string) => {
-  const l = await loadLecture(docKey)
+ipcMain.handle('lecture:load', async (_e, docKey: string, style: LectureStyle, fingerprint?: string) => {
+  const l = await loadLecture(docKey, variantOf(style))
   return l && l.fingerprint === fingerprint ? l : null
 })
 ipcMain.handle('lecture:generate', (_e, req: GenerateRequest) => {

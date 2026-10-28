@@ -9,6 +9,15 @@ export interface Segment {
   location?: string
 }
 
+/** 講課語氣（換了就重新產生講稿） */
+export type LectureStyle = 'casual' | 'standard' | 'concise' | 'deep'
+export const LECTURE_STYLES: { id: LectureStyle; label: string; hint: string }[] = [
+  { id: 'casual', label: '輕鬆聊天', hint: '像朋友聊天，口氣輕鬆，多用生活例子' },
+  { id: 'standard', label: '標準老師', hint: '清楚有條理的課堂講解' },
+  { id: 'concise', label: '精簡重點', hint: '只講重點，每段一兩句' },
+  { id: 'deep', label: '深入詳解', hint: '講得更細，補充背景和延伸' }
+]
+
 /** 講稿的一段，對應原文一個段落 */
 export interface LectureItem {
   sourceId: string
@@ -28,6 +37,9 @@ export interface Lecture {
   updatedAt: string
   /** 原文段落的指紋：網頁內容改過、段落對不上時作廢快取（PDF 用檔案雜湊當 key，不需要） */
   fingerprint?: string
+  style: LectureStyle
+  /** 快取的變體：語氣（之後加上 AI 來源和模型）；同一份文件不同變體各存一份 */
+  variant: string
 }
 
 export interface GenerateRequest {
@@ -35,10 +47,12 @@ export interface GenerateRequest {
   title: string
   segments: Segment[]
   fingerprint?: string
+  style: LectureStyle
 }
 
 export interface LectureProgress {
   docKey: string
+  style: LectureStyle
   lecture: Lecture
   /** 0–1 */
   progress: number
@@ -97,7 +111,7 @@ export interface ViewBounds {
 export interface TeachMeApi {
   openFile(): Promise<OpenedFile | null>
   /** 有給 fingerprint 時，指紋不同的快取當作沒有 */
-  loadLecture(docKey: string, fingerprint?: string): Promise<Lecture | null>
+  loadLecture(docKey: string, style: LectureStyle, fingerprint?: string): Promise<Lecture | null>
   generateLecture(req: GenerateRequest): Promise<void>
   cancelGenerate(docKey: string): Promise<void>
   onLectureProgress(cb: (p: LectureProgress) => void): () => void

@@ -276,3 +276,38 @@ kbd {
   .phase { display: none; }
   .timeline-top .count { display: none; }
 }
+
+/* ---------- 播放設定 ---------- */
+.pb-settings { position: relative; }
+.speed-btn { gap: 6px; }
+.speed-val { font-variant-numeric: tabular-nums; font-weight: 700; }
+.style-val { color: var(--muted); font-size: 13px; }
+.popover {
+  position: fixed; right: 12px; bottom: calc(var(--player-h) + 10px); z-index: 25; width: 340px; max-height: 70vh; overflow: auto;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow); padding: 14px;
+  display: flex; flex-direction: column; gap: 14px;
+}
+.pop-row { display: flex; flex-direction: column; gap: 8px; }
+.pop-label { font-size: 13px; color: var(--ink-2); display: flex; justify-content: space-between; }
+.pop-row input[type='range'] { width: 100%; accent-color: var(--accent); }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip {
+  height: 28px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface);
+  font-size: 13px; font-variant-numeric: tabular-nums;
+}
+.chip.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.inline { display: flex; gap: 6px; }
+.inline select {
+  flex: 1; min-width: 0; height: 34px; padding: 0 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface);
+}
+.style-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.style-opt {
+  text-align: left; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface);
+  display: flex; flex-direction: column; gap: 2px;
+}
+.style-opt span { font-size: 12px; color: var(--muted); line-height: 1.4; }
+.style-opt.on { border-color: var(--accent); background: var(--accent-soft); }
+.small { font-size: 12px; margin: 0; line-height: 1.5; }
+@media (max-width: 820px) {
+  .popover { position: fixed; right: 8px; left: 8px; width: auto; bottom: calc(var(--player-h) + 8px); }
+}

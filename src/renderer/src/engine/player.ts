@@ -174,6 +174,14 @@ export class LessonPlayer {
     this.play()
   }
 
+  /** 聲音、語速、音量改了：正在唸的話，從這句開頭用新設定重唸 */
+  applyVoiceChange(): void {
+    if (this.state.status === 'playing') {
+      this.stop()
+      this.play()
+    }
+  }
+
   toggle(): void {
     const s = this.state.status
     if (s === 'idle' || s === 'finished') {

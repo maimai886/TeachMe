@@ -1,6 +1,6 @@
 // 呼叫 Claude：產生講稿（Sonnet 5.5，分批、結構化輸出）和回答插話提問（Haiku 5.5）。
 import Anthropic from '@anthropic-ai/sdk'
-import type { AskRequest, LectureItem, Segment } from '@shared/types'
+import type { AskRequest, LectureItem, LectureStyle, Segment } from '@shared/types'
 import { fixCjkChars } from '@shared/text'
 import { FAKE_LLM } from './store'
 
@@ -22,6 +22,14 @@ const SCRIPT_SYSTEM = `你是一位很會上課的老師，要把一份文件「
 - 像一堂連續的課，不是一段一段的摘要：每一筆的開頭要自然地接上一筆（承接上一個概念、提出問題、對比、舉例、轉折都可以），讓學生聽起來是一直講下去的。
 - 不要用固定句型開頭，尤其是「這一段」「這段在講」「這段說」「本段」「接下來我們看」「接下來」「首先」「文章提到」「作者說」。相鄰幾筆的第一句不要用同樣的字或句型開始。
 - 不要提到「段落」「這一段」「原文第幾段」這種結構字眼，直接講內容本身。`
+
+/** 語氣說明放在使用者訊息裡（系統提示保持不變，才吃得到快取） */
+const STYLE_GUIDE: Record<LectureStyle, string> = {
+  casual: '語氣：輕鬆聊天。像學長姐跟學弟妹聊天，口氣輕鬆、可以開點小玩笑，多用生活中的例子和比喻；script 2 到 4 句。',
+  standard: '語氣：標準老師。清楚、有條理、親切的課堂講解；script 2 到 5 句。',
+  concise: '語氣：精簡重點。只講最重要的觀念，script 1 到 2 句；extra 只在真的很重要時才給，否則空字串。',
+  deep: '語氣：深入詳解。講得更仔細，解釋原因和背後的機制，必要時舉兩個例子；script 4 到 8 句，extra 盡量提供背景或延伸。'
+}
 
 const LECTURE_SCHEMA = {
   type: 'object',
@@ -71,11 +79,12 @@ export async function generateChunk(opts: {
   isFirst: boolean
   /** 上一批的最後幾段原文，只當前文參考，不要講 */
   previous: Segment[]
+  style: LectureStyle
   signal: AbortSignal
 }): Promise<LectureItem[]> {
-  if (FAKE_LLM) return fakeChunk(opts.chunk)
+  if (FAKE_LLM) return fakeChunk(opts.chunk, opts.style)
   const client = new Anthropic({ apiKey: opts.apiKey })
-  const parts = [`文件標題：${opts.title}`]
+  const parts = [`文件標題：${opts.title}`, STYLE_GUIDE[opts.style]]
   if (opts.previous.length) {
     parts.push(`前文（已經講過，只供參考，不要產生講稿）：\n${formatSegments(opts.previous)}`)
   }
@@ -166,15 +175,18 @@ export async function answerQuestion(apiKey: string, req: AskRequest): Promise<s
  */
 const FAKE_OPENERS = ['', '你看，', '重點在這裡：', '再往下，', '', '有意思的是，', '講白一點，', '順著這個想法，', '', '換個角度，']
 let fakeCount = 0
-async function fakeChunk(chunk: Segment[]): Promise<LectureItem[]> {
+async function fakeChunk(chunk: Segment[], style: LectureStyle): Promise<LectureItem[]> {
   await new Promise((r) => setTimeout(r, 400))
+  const len = { casual: 60, standard: 80, concise: 30, deep: 160 }[style]
   return chunk.map((s, i) => {
     const n = fakeCount++
-    const body = firstSentences(s.text, 80)
+    const body = firstSentences(s.text, len)
+    const opener = style === 'casual' ? ['嘿，', '你想想，', '說真的，', ''][n % 4] : FAKE_OPENERS[n % FAKE_OPENERS.length]
     return {
       sourceId: s.id,
-      script: n === 0 ? `好，我們開始。${body}` : FAKE_OPENERS[n % FAKE_OPENERS.length] + body,
-      extra: i % 3 === 2 ? '（測試模式）這裡會放 AI 補充的背景知識。' : ''
+      script: n === 0 ? `好，我們開始。${body}` : opener + body,
+      extra:
+        style === 'deep' || (style !== 'concise' && i % 3 === 2) ? '（測試模式）這裡會放 AI 補充的背景知識。' : ''
     }
   })
 }

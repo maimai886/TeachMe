@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import type { KeyStatus, LectureItem, WebState } from '@shared/types'
+import type { KeyStatus, LectureItem, LectureStyle, WebState } from '@shared/types'
 import { LessonPlayer, type PlayerState } from './engine/player'
 import { PdfSource } from './sources/pdfSource'
 import { WebSource } from './sources/webSource'
 import type { LessonSource } from './sources/types'
-import { Settings, loadVoicePrefs } from './components/Settings'
+import { Settings } from './components/Settings'
+import { PlaybackSettings } from './components/PlaybackSettings'
+import { loadPrefs, pickVoice, savePrefs, type PlaybackPrefs } from './engine/prefs'
 import { Speaker } from './engine/speech'
 import { StartScreen } from './components/StartScreen'
 import { PlayerBar } from './components/PlayerBar'
@@ -48,6 +50,10 @@ export default function App() {
   const [loading, setLoading] = useState<string | null>(null)
   const [dragging, setDragging] = useState(false)
   const [showStart, setShowStart] = useState(false)
+  const [prefs, setPrefs] = useState<PlaybackPrefs>(loadPrefs)
+  const prefsRef = useRef(prefs)
+  prefsRef.current = prefs
+  const [popoverOpen, setPopoverOpen] = useState(false)
   const [asking, setAsking] = useState(false)
   const [keyStatus, setKeyStatus] = useState<KeyStatus | null>(null)
   const [showSettings, setShowSettings] = useState(false)
@@ -64,7 +70,7 @@ export default function App() {
   useEffect(() => {
     if (!source) return
     return window.teachme.onLectureProgress((p) => {
-      if (p.docKey !== source.docKey) return
+      if (p.docKey !== source.docKey || p.style !== prefsRef.current.style) return
       const generating = !p.lecture.complete && !p.error
       setLecture({
         items: p.lecture.items,
@@ -95,21 +101,29 @@ export default function App() {
   }, [])
 
   /** 來源準備好之後：建講課引擎、套聲音設定、讀本機快取 */
+  const applyVoice = (p: LessonPlayer, pr: PlaybackPrefs) => {
+    p.speaker.voice = pickVoice(pr.voiceURI)
+    p.speaker.rate = pr.rate
+    p.speaker.volume = pr.volume
+  }
+
+  /** 來源準備好之後：建講課引擎、套播放設定、讀本機快取（依目前的語氣） */
   const attach = useCallback(async (src: LessonSource) => {
     const p = new LessonPlayer(src)
     await Speaker.whenVoicesReady()
-    const prefs = loadVoicePrefs()
-    p.speaker.rate = prefs.rate
-    p.speaker.voice = prefs.voice
-    const cached = await window.teachme.loadLecture(src.docKey, src.fingerprint)
-    if (cached) {
-      p.setItems(cached.items, false)
-      setLecture({ ...EMPTY_LECTURE, items: cached.items, complete: cached.complete, progress: cached.complete ? 1 : 0 })
-    }
+    applyVoice(p, prefsRef.current)
+    const cached = await window.teachme.loadLecture(src.docKey, prefsRef.current.style, src.fingerprint)
+    setLecture(
+      cached
+        ? { ...EMPTY_LECTURE, items: cached.items, complete: cached.complete, progress: cached.complete ? 1 : 0 }
+        : EMPTY_LECTURE
+    )
+    if (cached) p.setItems(cached.items, false)
     sourceRef.current = src
     playerRef.current = p
     setSource(src)
     setPlayer(p)
+    return p
   }, [])
 
   const openData = useCallback(
@@ -168,7 +182,9 @@ export default function App() {
 
   // 網頁畫面是主程序疊上來的原生 view：位置跟著 viewer 區塊，有對話框或錯誤畫面時藏起來
   const wrapRef = useRef<HTMLElement>(null)
-  const webVisible = mode === 'web' && !showSettings && !showStart && !webState?.blocking
+  const narrow = typeof window !== 'undefined' && window.matchMedia('(max-width: 820px)').matches
+  // 原生的網頁 view 會蓋住 HTML：對話框、入口、錯誤畫面，或窄視窗下的播放設定打開時先藏起來
+  const webVisible = mode === 'web' && !showSettings && !showStart && !webState?.blocking && !(popoverOpen && narrow)
   useEffect(() => {
     window.teachme.web.setVisible(webVisible)
     if (!webVisible || !wrapRef.current) return
@@ -202,21 +218,61 @@ export default function App() {
     setLecture({ ...EMPTY_LECTURE, error: '目前只支援 PDF 和網址' })
   }
 
-  const startLesson = () => {
-    if (!source || !player) return
-    if (!lecture.complete) {
+  const startLesson = (p = player, src = source, lec = lecture) => {
+    if (!src || !p) return
+    if (!lec.complete) {
       setLecture((l) => ({ ...l, generating: true, error: null }))
-      player.setItems(lecture.items, true)
+      p.setItems(lec.items, true)
       void window.teachme.generateLecture({
-        docKey: source.docKey,
-        title: source.title,
-        segments: source.segments,
-        fingerprint: source.fingerprint
+        docKey: src.docKey,
+        title: src.title,
+        segments: src.segments,
+        fingerprint: src.fingerprint,
+        style: prefsRef.current.style
       })
     }
-    player.start()
+    p.start()
   }
 
+  /** 速度、聲音、音量：存起來，正在唸的這句用新設定重唸 */
+  const changePrefs = (next: PlaybackPrefs) => {
+    setPrefs(next)
+    prefsRef.current = next
+    savePrefs(next)
+    if (player) {
+      applyVoice(player, next)
+      player.applyVoiceChange()
+    }
+  }
+
+  /** 換語氣：講稿是另一份。讀本機的那份；上課中就直接用新語氣接著上（沒有就重新產生） */
+  const changeStyle = async (style: LectureStyle) => {
+    if (style === prefs.style) return
+    const next = { ...prefs, style }
+    setPrefs(next)
+    prefsRef.current = next
+    savePrefs(next)
+    const src = sourceRef.current
+    if (!src) return
+    const wasStarted = st.status !== 'idle'
+    const at = lecture.items[st.index]?.sourceId
+    void window.teachme.cancelGenerate(src.docKey)
+    playerRef.current?.dispose()
+    const p = new LessonPlayer(src)
+    applyVoice(p, next)
+    const cached = await window.teachme.loadLecture(src.docKey, style, src.fingerprint)
+    const lec = cached
+      ? { ...EMPTY_LECTURE, items: cached.items, complete: cached.complete, progress: cached.complete ? 1 : 0 }
+      : EMPTY_LECTURE
+    if (cached) {
+      p.setItems(cached.items, false)
+      if (at) p.jumpTo(at) // 新語氣的講稿已經有了：留在同一段
+    }
+    setLecture(lec)
+    playerRef.current = p
+    setPlayer(p)
+    if (wasStarted && (keyStatus?.hasKey || lec.complete)) startLesson(p, src, lec)
+  }
 
   const item = lecture.items[st.index] ?? player?.lectureItems[st.index]
   const started = st.status !== 'idle'
@@ -358,7 +414,9 @@ export default function App() {
           onNext={() => player?.next()}
           onSeek={(i) => player?.seek(i)}
           onAsk={openAsk}
-        />
+        >
+          <PlaybackSettings prefs={prefs} onChange={changePrefs} onStyle={(s) => void changeStyle(s)} onOpenChange={setPopoverOpen} />
+        </PlayerBar>
       )}
 
       {showStart && mode && (
@@ -376,12 +434,6 @@ export default function App() {
         <Settings
           keyStatus={keyStatus}
           onKeyStatus={setKeyStatus}
-          onVoice={(voice, rate) => {
-            if (player) {
-              player.speaker.voice = voice
-              player.speaker.rate = rate
-            }
-          }}
           onClose={() => setShowSettings(false)}
         />
       )}
