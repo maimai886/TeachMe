@@ -4,6 +4,10 @@ import { mkdir, readFile, writeFile, rename } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { KeyStatus, Lecture } from '@shared/types'
 
+/** 測試模式：不呼叫 Claude，講稿和回答用假資料（見 claude.ts） */
+export const FAKE_LLM = process.env.TEACHME_FAKE_LLM === '1'
+export const FAKE_MODEL = 'fake'
+
 const dir = () => app.getPath('userData')
 const lectureDir = () => join(dir(), 'lectures')
 const settingsPath = () => join(dir(), 'settings.json')
@@ -25,7 +29,9 @@ async function readJson<T>(path: string): Promise<T | null> {
 const safeName = (docKey: string) => docKey.replace(/[^a-zA-Z0-9_-]/g, '_')
 
 export async function loadLecture(docKey: string): Promise<Lecture | null> {
-  return readJson<Lecture>(join(lectureDir(), `${safeName(docKey)}.json`))
+  const l = await readJson<Lecture>(join(lectureDir(), `${safeName(docKey)}.json`))
+  // 測試模式的假講稿和真的講稿互不沿用
+  return l && (l.model === FAKE_MODEL) === FAKE_LLM ? l : null
 }
 
 export async function saveLecture(lecture: Lecture): Promise<void> {
@@ -69,6 +75,7 @@ export async function setSettingsKey(key: string): Promise<void> {
 
 /** App 設定裡的金鑰優先，其次是環境變數 ANTHROPIC_API_KEY */
 export async function resolveApiKey(): Promise<{ key: string | null; status: KeyStatus }> {
+  if (FAKE_LLM) return { key: 'fake', status: { hasKey: true, source: 'fake' } }
   const fromSettings = await getSettingsKey()
   if (fromSettings) return { key: fromSettings, status: { hasKey: true, source: 'settings' } }
   const fromEnv = process.env.ANTHROPIC_API_KEY?.trim()

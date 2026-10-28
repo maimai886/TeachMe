@@ -26,12 +26,15 @@ export interface Lecture {
   complete: boolean
   model: string
   updatedAt: string
+  /** 原文段落的指紋：網頁內容改過、段落對不上時作廢快取（PDF 用檔案雜湊當 key，不需要） */
+  fingerprint?: string
 }
 
 export interface GenerateRequest {
   docKey: string
   title: string
   segments: Segment[]
+  fingerprint?: string
 }
 
 export interface LectureProgress {
@@ -53,7 +56,8 @@ export interface AskRequest {
 
 export interface KeyStatus {
   hasKey: boolean
-  source: 'settings' | 'env' | 'none'
+  /** fake：測試模式 TEACHME_FAKE_LLM=1，不呼叫 API */
+  source: 'settings' | 'env' | 'fake' | 'none'
 }
 
 export interface OpenedFile {
@@ -61,14 +65,52 @@ export interface OpenedFile {
   data: Uint8Array
 }
 
+/** 網頁來源的狀態（主程序 → 畫面） */
+export interface WebState {
+  /** 每次換頁加一；畫面用來丟掉舊頁的結果 */
+  nav: number
+  url: string
+  title: string
+  phase: 'loading' | 'extracting' | 'ready' | 'error'
+  error?: string
+  /** true：網頁本身沒東西可看（網址錯、載入失敗），畫面改顯示錯誤訊息 */
+  blocking?: boolean
+  segments?: Segment[]
+}
+
+/** 網頁 preload 抽出來的結果 */
+export interface WebExtract {
+  title: string
+  segments: Segment[]
+  /** true：Readability 找不到正文，改用整頁的段落 */
+  fallback: boolean
+}
+
+export interface ViewBounds {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
 /** preload 暴露給畫面的 API（window.teachme） */
 export interface TeachMeApi {
   openFile(): Promise<OpenedFile | null>
-  loadLecture(docKey: string): Promise<Lecture | null>
+  /** 有給 fingerprint 時，指紋不同的快取當作沒有 */
+  loadLecture(docKey: string, fingerprint?: string): Promise<Lecture | null>
   generateLecture(req: GenerateRequest): Promise<void>
   cancelGenerate(docKey: string): Promise<void>
   onLectureProgress(cb: (p: LectureProgress) => void): () => void
   ask(req: AskRequest): Promise<string>
   getKeyStatus(): Promise<KeyStatus>
   setApiKey(key: string): Promise<KeyStatus>
+  web: {
+    open(url: string): Promise<void>
+    close(): Promise<void>
+    reextract(): Promise<void>
+    highlight(sourceId: string | null): Promise<void>
+    setBounds(b: ViewBounds): void
+    setVisible(visible: boolean): void
+    onState(cb: (s: WebState) => void): () => void
+  }
 }

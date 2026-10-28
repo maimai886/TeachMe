@@ -1,11 +1,13 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
-import type { AskRequest, GenerateRequest, Lecture, LectureProgress, OpenedFile } from '@shared/types'
+import type { AskRequest, GenerateRequest, Lecture, LectureProgress, OpenedFile, ViewBounds } from '@shared/types'
 import { answerQuestion, chunkSegments, friendlyError, generateChunk, SCRIPT_MODEL } from './claude'
-import { loadLecture, resolveApiKey, saveLecture, setSettingsKey } from './store'
+import { FAKE_LLM, FAKE_MODEL, loadLecture, resolveApiKey, saveLecture, setSettingsKey } from './store'
+import { WebHost } from './web'
 
 let win: BrowserWindow | null = null
+let web: WebHost | null = null
 const running = new Map<string, AbortController>()
 
 function createWindow(): void {
@@ -21,6 +23,11 @@ function createWindow(): void {
       nodeIntegration: false,
       sandbox: false
     }
+  })
+  web = new WebHost(win)
+  win.on('closed', () => {
+    win = null
+    web = null
   })
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/.test(url)) void shell.openExternal(url)
@@ -41,15 +48,18 @@ async function generate(req: GenerateRequest): Promise<void> {
   running.set(req.docKey, ctrl)
 
   const { key } = await resolveApiKey()
-  const existing = await loadLecture(req.docKey)
+  const cached = await loadLecture(req.docKey)
+  // 網頁內容改過（指紋不同）：舊講稿的段落對不上，重來
+  const existing = cached && cached.fingerprint === req.fingerprint ? cached : null
   const lecture: Lecture = existing ?? {
     docKey: req.docKey,
     title: req.title,
     items: [],
     coveredIds: [],
     complete: false,
-    model: SCRIPT_MODEL,
-    updatedAt: new Date().toISOString()
+    model: FAKE_LLM ? FAKE_MODEL : SCRIPT_MODEL,
+    updatedAt: new Date().toISOString(),
+    fingerprint: req.fingerprint
   }
   if (!key) {
     send({ docKey: req.docKey, lecture, progress: 0, error: '還沒設定 Claude API 金鑰（右上角「設定」）' })
@@ -103,7 +113,10 @@ ipcMain.handle('file:open', async (): Promise<OpenedFile | null> => {
   const data = await readFile(r.filePaths[0])
   return { name: basename(r.filePaths[0]), data: new Uint8Array(data) }
 })
-ipcMain.handle('lecture:load', (_e, docKey: string) => loadLecture(docKey))
+ipcMain.handle('lecture:load', async (_e, docKey: string, fingerprint?: string) => {
+  const l = await loadLecture(docKey)
+  return l && l.fingerprint === fingerprint ? l : null
+})
 ipcMain.handle('lecture:generate', (_e, req: GenerateRequest) => {
   void generate(req)
 })
@@ -125,6 +138,13 @@ ipcMain.handle('key:set', async (_e, key: string) => {
   await setSettingsKey(key)
   return (await resolveApiKey()).status
 })
+
+ipcMain.handle('web:open', (_e, url: string) => web?.open(url))
+ipcMain.handle('web:close', () => web?.close())
+ipcMain.handle('web:reextract', () => web?.extract())
+ipcMain.handle('web:highlight', (_e, id: string | null) => web?.highlight(id))
+ipcMain.on('web:bounds', (_e, b: ViewBounds) => web?.setBounds(b))
+ipcMain.on('web:visible', (_e, v: boolean) => web?.setVisible(v))
 
 app.whenReady().then(() => {
   createWindow()

@@ -1,9 +1,9 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { LectureProgress, TeachMeApi } from '@shared/types'
+import type { LectureProgress, TeachMeApi, WebState } from '@shared/types'
 
 const api: TeachMeApi = {
   openFile: () => ipcRenderer.invoke('file:open'),
-  loadLecture: (docKey) => ipcRenderer.invoke('lecture:load', docKey),
+  loadLecture: (docKey, fingerprint) => ipcRenderer.invoke('lecture:load', docKey, fingerprint),
   generateLecture: (req) => ipcRenderer.invoke('lecture:generate', req),
   cancelGenerate: (docKey) => ipcRenderer.invoke('lecture:cancel', docKey),
   onLectureProgress: (cb) => {
@@ -13,7 +13,20 @@ const api: TeachMeApi = {
   },
   ask: (req) => ipcRenderer.invoke('ask', req),
   getKeyStatus: () => ipcRenderer.invoke('key:status'),
-  setApiKey: (key) => ipcRenderer.invoke('key:set', key)
+  setApiKey: (key) => ipcRenderer.invoke('key:set', key),
+  web: {
+    open: (url) => ipcRenderer.invoke('web:open', url),
+    close: () => ipcRenderer.invoke('web:close'),
+    reextract: () => ipcRenderer.invoke('web:reextract'),
+    highlight: (id) => ipcRenderer.invoke('web:highlight', id),
+    setBounds: (b) => ipcRenderer.send('web:bounds', b),
+    setVisible: (v) => ipcRenderer.send('web:visible', v),
+    onState: (cb) => {
+      const listener = (_e: unknown, s: WebState) => cb(s)
+      ipcRenderer.on('web:state', listener)
+      return () => ipcRenderer.removeListener('web:state', listener)
+    }
+  }
 }
 
 contextBridge.exposeInMainWorld('teachme', api)

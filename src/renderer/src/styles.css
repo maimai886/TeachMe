@@ -40,8 +40,11 @@ input, select {
   display: flex; align-items: center; gap: 10px; padding: 8px 14px;
   border-bottom: 1px solid var(--line); background: var(--panel);
 }
-.topbar .title { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.badge { font-size: 12px; color: var(--muted); }
+.topbar .title { flex: 1; min-width: 60px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.badge { font-size: 12px; color: var(--muted); white-space: nowrap; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
+.badge.bad, .bad { color: #b91c1c; }
+.topbar .url { display: flex; gap: 6px; flex: 0 1 460px; min-width: 200px; }
+.topbar .url input { flex: 1; min-width: 0; }
 .progress { position: relative; width: 160px; height: 22px; border-radius: 11px; background: var(--line); overflow: hidden; }
 .progress > div { height: 100%; background: var(--accent); opacity: 0.5; transition: width 0.3s; }
 .progress span { position: absolute; inset: 0; text-align: center; font-size: 12px; line-height: 22px; }

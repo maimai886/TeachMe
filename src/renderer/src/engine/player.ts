@@ -50,6 +50,8 @@ export class LessonPlayer {
   private runId = 0
   private listeners = new Set<() => void>()
   private history: QA[] = []
+  /** 原文上目前亮的是哪一段講稿（-1：沒有）；講稿晚到時靠它補亮 */
+  private highlighted = -1
   state: PlayerState = {
     status: 'idle',
     index: 0,
@@ -110,6 +112,7 @@ export class LessonPlayer {
     const item = this.items[index]
     this.set({ index, part: 'script', sentence: null, word: null })
     this.source.highlight(item?.sourceId ?? null)
+    this.highlighted = item ? index : -1
   }
 
   start(): void {
@@ -129,6 +132,10 @@ export class LessonPlayer {
       if (!item) {
         this.set({ status: this.generating ? 'waiting' : 'finished', sentence: null, word: null })
         return
+      }
+      if (this.highlighted !== this.state.index) {
+        this.source.highlight(item.sourceId)
+        this.highlighted = this.state.index
       }
       const units = this.units(item)
       if (this.unit >= units.length) {

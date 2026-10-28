@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import type { KeyStatus, LectureItem } from '@shared/types'
+import type { KeyStatus, LectureItem, WebState } from '@shared/types'
 import { LessonPlayer, type PlayerState, type Range } from './engine/player'
 import { PdfSource } from './sources/pdfSource'
+import { WebSource } from './sources/webSource'
 import type { LessonSource } from './sources/types'
 import { Settings, loadVoicePrefs } from './components/Settings'
 import { Speaker } from './engine/speech'
@@ -50,6 +51,13 @@ function Highlighted({ text, sentence, word }: { text: string; sentence: Range |
   )
 }
 
+function webPhaseText(s: WebState, count?: number): string {
+  if (s.phase === 'loading') return '網頁載入中…'
+  if (s.phase === 'extracting') return '正在找正文…'
+  if (s.phase === 'error') return s.error ?? '出錯了'
+  return `找到 ${count ?? s.segments?.length ?? 0} 段正文`
+}
+
 export default function App() {
   const viewerRef = useRef<HTMLDivElement>(null)
   const [source, setSource] = useState<LessonSource | null>(null)
@@ -60,6 +68,9 @@ export default function App() {
   const [question, setQuestion] = useState('')
   const [keyStatus, setKeyStatus] = useState<KeyStatus | null>(null)
   const [showSettings, setShowSettings] = useState(false)
+  const [mode, setMode] = useState<'pdf' | 'web' | null>(null)
+  const [urlInput, setUrlInput] = useState('')
+  const [webState, setWebState] = useState<WebState | null>(null)
   const st = useSyncExternalStore(player?.subscribe ?? noopSubscribe, player?.getState ?? (() => IDLE_STATE))
 
   useEffect(() => {
@@ -83,38 +94,111 @@ export default function App() {
     })
   }, [source, player])
 
+  // 換來源時要拿到最新的 source／player（網頁狀態的監聽只註冊一次）
+  const sourceRef = useRef<LessonSource | null>(null)
+  const playerRef = useRef<LessonPlayer | null>(null)
+  const webNavRef = useRef(-1)
+
+  const resetLesson = useCallback(() => {
+    const src = sourceRef.current
+    if (src) void window.teachme.cancelGenerate(src.docKey)
+    playerRef.current?.dispose()
+    src?.dispose()
+    sourceRef.current = null
+    playerRef.current = null
+    setPlayer(null)
+    setSource(null)
+    setLecture(EMPTY_LECTURE)
+  }, [])
+
+  /** 來源準備好之後：建講課引擎、套聲音設定、讀本機快取 */
+  const attach = useCallback(async (src: LessonSource) => {
+    const p = new LessonPlayer(src)
+    await Speaker.whenVoicesReady()
+    const prefs = loadVoicePrefs()
+    p.speaker.rate = prefs.rate
+    p.speaker.voice = prefs.voice
+    const cached = await window.teachme.loadLecture(src.docKey, src.fingerprint)
+    if (cached) {
+      p.setItems(cached.items, false)
+      setLecture({ ...EMPTY_LECTURE, items: cached.items, complete: cached.complete, progress: cached.complete ? 1 : 0 })
+    }
+    sourceRef.current = src
+    playerRef.current = p
+    setSource(src)
+    setPlayer(p)
+  }, [])
+
   const openData = useCallback(
     async (data: Uint8Array, name: string) => {
       if (!viewerRef.current) return
-      if (source) void window.teachme.cancelGenerate(source.docKey)
-      player?.dispose()
-      source?.dispose()
-      setPlayer(null)
-      setSource(null)
-      setLecture(EMPTY_LECTURE)
+      resetLesson()
+      if (mode === 'web') void window.teachme.web.close()
+      setMode('pdf')
+      setWebState(null)
       setLoading(`正在開啟 ${name}…`)
       try {
-        const src = await PdfSource.open(data, name, viewerRef.current)
-        const p = new LessonPlayer(src)
-        await Speaker.whenVoicesReady()
-        const prefs = loadVoicePrefs()
-        p.speaker.rate = prefs.rate
-        p.speaker.voice = prefs.voice
-        const cached = await window.teachme.loadLecture(src.docKey)
-        if (cached) {
-          p.setItems(cached.items, false)
-          setLecture({ ...EMPTY_LECTURE, items: cached.items, complete: cached.complete, progress: cached.complete ? 1 : 0 })
-        }
-        setSource(src)
-        setPlayer(p)
+        await attach(await PdfSource.open(data, name, viewerRef.current))
       } catch (e) {
         setLecture({ ...EMPTY_LECTURE, error: `開不了這個檔案：${e instanceof Error ? e.message : String(e)}` })
       } finally {
         setLoading(null)
       }
     },
-    [source, player]
+    [mode, resetLesson, attach]
   )
+
+  const openUrl = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!urlInput.trim()) return
+    resetLesson()
+    viewerRef.current?.replaceChildren()
+    setMode('web')
+    void window.teachme.web.open(urlInput)
+  }
+
+  // 網頁狀態：換頁就重來；抽完正文就接上講課引擎
+  useEffect(() => {
+    return window.teachme.web.onState((s) => {
+      setWebState(s)
+      if (s.nav !== webNavRef.current) {
+        webNavRef.current = s.nav
+        resetLesson()
+      }
+      if (s.phase === 'ready' && s.segments) {
+        const nav = s.nav
+        void WebSource.create(s).then((src) => {
+          if (nav !== webNavRef.current) return // 等雜湊的時候又換頁了
+          const old = sourceRef.current
+          // 同一頁重抓、段落沒變：保留目前的課
+          if (old && old.docKey === src.docKey && old.fingerprint === src.fingerprint) return
+          resetLesson()
+          void attach(src)
+        })
+      }
+    })
+  }, [resetLesson, attach])
+
+  // 網頁畫面是主程序疊上來的原生 view：位置跟著 viewer 區塊，有對話框或錯誤畫面時藏起來
+  const wrapRef = useRef<HTMLElement>(null)
+  const webVisible = mode === 'web' && !showSettings && !webState?.blocking
+  useEffect(() => {
+    window.teachme.web.setVisible(webVisible)
+    if (!webVisible || !wrapRef.current) return
+    const el = wrapRef.current
+    const update = () => {
+      const r = el.getBoundingClientRect()
+      window.teachme.web.setBounds({ x: r.left, y: r.top, width: r.width, height: r.height })
+    }
+    update()
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    window.addEventListener('resize', update)
+    return () => {
+      ro.disconnect()
+      window.removeEventListener('resize', update)
+    }
+  }, [webVisible])
 
   const pickFile = async () => {
     const f = await window.teachme.openFile()
@@ -125,8 +209,16 @@ export default function App() {
     e.preventDefault()
     setDragging(false)
     const file = [...e.dataTransfer.files].find((f) => /\.pdf$/i.test(f.name) || f.type === 'application/pdf')
-    if (!file) return setLecture({ ...EMPTY_LECTURE, error: '目前只支援 PDF' })
-    await openData(new Uint8Array(await file.arrayBuffer()), file.name)
+    if (file) return openData(new Uint8Array(await file.arrayBuffer()), file.name)
+    const url = e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain')
+    if (/^https?:\/\//i.test(url.trim())) {
+      setUrlInput(url.trim())
+      resetLesson()
+      viewerRef.current?.replaceChildren()
+      setMode('web')
+      return void window.teachme.web.open(url.trim())
+    }
+    setLecture({ ...EMPTY_LECTURE, error: '目前只支援 PDF 和網址' })
   }
 
   const startLesson = () => {
@@ -134,7 +226,12 @@ export default function App() {
     if (!lecture.complete) {
       setLecture((l) => ({ ...l, generating: true, error: null }))
       player.setItems(lecture.items, true)
-      void window.teachme.generateLecture({ docKey: source.docKey, title: source.title, segments: source.segments })
+      void window.teachme.generateLecture({
+        docKey: source.docKey,
+        title: source.title,
+        segments: source.segments,
+        fingerprint: source.fingerprint
+      })
     }
     player.start()
   }
@@ -189,7 +286,28 @@ export default function App() {
     >
       <header className="topbar">
         <button onClick={pickFile}>開啟 PDF</button>
-        <div className="title">{source?.title ?? 'TeachMe'}</div>
+        <form className="url" onSubmit={openUrl}>
+          <input
+            value={urlInput}
+            onChange={(e) => setUrlInput(e.target.value)}
+            placeholder="或貼上網址，例如 https://zh.wikipedia.org/wiki/光合作用"
+            spellCheck={false}
+          />
+          <button type="submit" disabled={!urlInput.trim()}>
+            開啟網址
+          </button>
+        </form>
+        <div className="title">{source?.title ?? (mode === 'web' ? webState?.title : '') ?? ''}</div>
+        {mode === 'web' && webState && (
+          <span className={`badge ${webState.phase === 'error' ? 'bad' : ''}`}>
+            {webPhaseText(webState, source?.segments.length)}
+          </span>
+        )}
+        {mode === 'web' && (webState?.phase === 'ready' || (webState?.phase === 'error' && !webState.blocking)) && !started && (
+          <button onClick={() => void window.teachme.web.reextract()} title="登入或頁面內容變了之後重抓段落">
+            重抓
+          </button>
+        )}
         {source && !started && (
           <button className="primary" onClick={startLesson} disabled={!keyStatus?.hasKey && !lecture.complete}>
             {lecture.complete ? '開始上課' : lecture.items.length ? '繼續產生並上課' : '開始上課'}
@@ -207,12 +325,18 @@ export default function App() {
         </button>
       </header>
 
-      <main className="viewer-wrap">
+      <main className="viewer-wrap" ref={wrapRef}>
         <div className="viewer" ref={viewerRef} />
-        {!source && !loading && (
+        {!mode && !loading && (
           <div className="empty">
-            <p>把 PDF 拖進來，或按左上角「開啟 PDF」</p>
-            <p className="hint">之後會支援網頁、PPT、Word</p>
+            <p>把 PDF 拖進來、按「開啟 PDF」，或在上面貼網址</p>
+            <p className="hint">之後會支援 PPT、Word</p>
+          </div>
+        )}
+        {mode === 'web' && webState?.blocking && (
+          <div className="empty">
+            <p className="bad">{webState.error}</p>
+            <p className="hint">檢查網址後再按「開啟網址」</p>
           </div>
         )}
         {loading && <div className="empty">{loading}</div>}

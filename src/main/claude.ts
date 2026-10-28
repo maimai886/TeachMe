@@ -1,6 +1,7 @@
 // 呼叫 Claude：產生講稿（Sonnet 5.5，分批、結構化輸出）和回答插話提問（Haiku 5.5）。
 import Anthropic from '@anthropic-ai/sdk'
 import type { AskRequest, LectureItem, Segment } from '@shared/types'
+import { FAKE_LLM } from './store'
 
 export const SCRIPT_MODEL = 'claude-sonnet-5-5'
 export const ASK_MODEL = 'claude-haiku-5-5'
@@ -68,6 +69,7 @@ export async function generateChunk(opts: {
   previous: Segment[]
   signal: AbortSignal
 }): Promise<LectureItem[]> {
+  if (FAKE_LLM) return fakeChunk(opts.chunk)
   const client = new Anthropic({ apiKey: opts.apiKey })
   const parts = [`文件標題：${opts.title}`]
   if (opts.previous.length) {
@@ -118,6 +120,7 @@ const ASK_SYSTEM = `你是正在上課的老師，學生剛剛按暫停問了一
 - 原文沒提到的可以用一般知識回答，但要說清楚那是補充；不知道就說不確定。`
 
 export async function answerQuestion(apiKey: string, req: AskRequest): Promise<string> {
+  if (FAKE_LLM) return `這是測試模式的回答。你問的是：${req.question}。我們回到課文繼續。`
   const client = new Anthropic({ apiKey })
   const ctx = [
     `文件標題：${req.title}`,
@@ -149,4 +152,14 @@ export async function answerQuestion(apiKey: string, req: AskRequest): Promise<s
     .map((b) => (b as { text: string }).text)
     .join('')
     .trim()
+}
+
+/** 測試模式的假講稿：每段一筆，唸段落開頭；每三段附一句補充 */
+async function fakeChunk(chunk: Segment[]): Promise<LectureItem[]> {
+  await new Promise((r) => setTimeout(r, 400))
+  return chunk.map((s, i) => ({
+    sourceId: s.id,
+    script: `這一段在講：${s.text.slice(0, 40)}。`,
+    extra: i % 3 === 2 ? '這是測試模式的補充說明。' : ''
+  }))
 }

@@ -68,7 +68,7 @@ export function Settings(props: {
         <section>
           <h3>Claude API 金鑰</h3>
           <p className="muted">
-            目前：{src === 'settings' ? '已存在 App 設定（加密）' : src === 'env' ? '使用環境變數 ANTHROPIC_API_KEY' : '沒有金鑰'}
+            目前：{src === 'settings' ? '已存在 App 設定（加密）' : src === 'env' ? '使用環境變數 ANTHROPIC_API_KEY' : src === 'fake' ? '測試模式（TEACHME_FAKE_LLM=1，不呼叫 API）' : '沒有金鑰'}
           </p>
           <div className="row">
             <input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder="sk-ant-…" />
