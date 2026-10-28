@@ -1,6 +1,6 @@
 // 網頁上的 TeachMe：抽正文、兩層高亮（段落淡色＋目前這一小句明顯）、自動捲動、點原文跳過去、空白鍵暫停。
 // 高亮用 CSS Custom Highlight API（CSS.highlights）畫在 Range 上，不插入任何元素，不改變網頁排版。
-import type { ExtractResult, FromPage, HighlightCmd, ToPage } from '../messages'
+import type { ExtractResult, FromPage, HighlightCmd, HostAction, ToPage } from '../messages'
 import { extract, mapped, selectedIds, waitStable } from './extract'
 import { indexOf, rangeOf } from './textmap'
 
@@ -170,7 +170,20 @@ function watchUrl(): void {
   setInterval(check, 700)
 }
 
-export function startPageAgent(): void {
+export interface PageHooks {
+  host(action: HostAction): void
+  bubble(rect: { left: number; top: number; bottom: number } | null, text?: string): void
+}
+
+/** 某段在頁面上的位置（頁面座標），補充泡泡放在它下面 */
+export function segmentRect(segId: string): { left: number; top: number; bottom: number } | null {
+  const m = mapped.get(segId)
+  if (!m || !m.el.isConnected) return null
+  const r = m.el.getBoundingClientRect()
+  return { left: r.left + scrollX, top: r.top + scrollY, bottom: r.bottom + scrollY }
+}
+
+export function startPageAgent(hooks: PageHooks): void {
   watchUrl()
   window.addEventListener('keydown', onKey, true)
   document.addEventListener('click', onClick, true)
@@ -200,6 +213,14 @@ export function startPageAgent(): void {
         return
       case 'selection':
         reply(selectedIds())
+        return
+      case 'host':
+        hooks.host(msg.action)
+        reply(true)
+        return
+      case 'bubble':
+        hooks.bubble(msg.segId && msg.text ? segmentRect(msg.segId) : null, msg.text ?? undefined)
+        reply(true)
         return
     }
   })

@@ -19,6 +19,8 @@ export interface PlaybackPrefs extends LessonOptions {
   highlight: HighlightUnit
   toggleKey: string
   scopes: Scope[]
+  /** 側邊欄的字幕（預設關：唸到哪裡主要看原頁的高亮） */
+  showSubtitles: boolean
 }
 
 const KEY = 'teachme.playback'
@@ -32,7 +34,8 @@ export const DEFAULT_PREFS: PlaybackPrefs = {
   volume: 1,
   highlight: 'clause',
   toggleKey: ' ',
-  scopes: ['summary', 'paragraphs']
+  scopes: ['summary', 'paragraphs'],
+  showSubtitles: false
 }
 
 export async function loadPrefs(): Promise<PlaybackPrefs> {

@@ -1,19 +1,20 @@
 // TeachMe 控制台（Side Panel）：跟著目前的分頁，抽正文、選解讀範圍、開始解讀（只有按下去才呼叫 AI）、
 // 播放、字幕、分析結果、提問、設定都在這裡。
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import type { CostEstimate, ImageNote, Interpretation, InterpretProgress, InterpretRequest, KeyStatus, LectureItem, PageContent, Scope, Segment } from '../../lib/shared/types'
-import { pageKey } from '../../lib/shared/url'
-import { api } from '../../lib/api'
-import { isViewerUrl, toPage, type ExtractResult, type FromPage, type HighlightCmd } from '../../lib/messages'
-import { LessonPlayer, type PlayerState } from '../../lib/engine/player'
-import { originalItems } from '../../lib/engine/original'
-import { DEFAULT_PREFS, lessonOptions, loadPrefs, savePrefs, type PlaybackPrefs } from '../../lib/engine/prefs'
-import { pickVoice, Speaker } from '../../lib/engine/speech'
-import { PlayerBar } from '../../lib/components/PlayerBar'
-import { ModeSwitch, PlaybackSettings } from '../../lib/components/PlaybackSettings'
-import { AskBox, ImagesCard, InterpretCard, NowCard, QaCard, SummaryCard } from '../../lib/components/Panel'
-import { Settings } from '../../lib/components/Settings'
-import { IconRefresh, IconSettings } from '../../lib/components/Icons'
+import type { CostEstimate, ImageNote, Interpretation, InterpretProgress, InterpretRequest, KeyStatus, LectureItem, PageContent, Scope, Segment } from '../shared/types'
+import { pageKey } from '../shared/url'
+import { api } from '../api'
+import { isViewerUrl, toPage, type ExtractResult, type FromPage, type HighlightCmd, type HostAction } from '../messages'
+import { LessonPlayer, type PlayerState } from '../engine/player'
+import { originalItems } from '../engine/original'
+import { DEFAULT_PREFS, lessonOptions, loadPrefs, savePrefs, type PlaybackPrefs } from '../engine/prefs'
+import { pickVoice, Speaker } from '../engine/speech'
+import { PlayerBar } from '../components/PlayerBar'
+import { ModeSwitch, PlaybackSettings } from '../components/PlaybackSettings'
+import { AskBox, ImagesCard, InterpretCard, NowCard, QaCard, SummaryCard } from '../components/Panel'
+import { Settings } from '../components/Settings'
+import { MiniBar } from '../components/MiniBar'
+import { IconClose, IconRefresh, IconSettings } from '../components/Icons'
 
 const WEB_SEGMENTER_VERSION = 5
 const IDLE: PlayerState = { status: 'idle', index: 0, part: 'script', sentence: null, word: null, qa: null, answerWord: null, error: null }
@@ -46,6 +47,9 @@ export default function App() {
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [showSettings, setShowSettings] = useState(false)
+  /** 頁面上的容器現在是小播放列還是側邊欄（同一個 iframe，播放不會中斷） */
+  const [layout, setLayout] = useState<'mini' | 'sidebar'>('mini')
+  const [push, setPush] = useState(true)
   const [asking, setAsking] = useState(false)
   const [player, setPlayer] = useState<LessonPlayer | null>(null)
   const playerRef = useRef<LessonPlayer | null>(null)
@@ -60,6 +64,11 @@ export default function App() {
   // ---------- 初始化：設定、金鑰、目前的分頁 ----------
   useEffect(() => {
     void loadPrefs().then(setPrefs)
+    void chrome.storage.local.get('teachme.host').then((v) => {
+      const h = v['teachme.host'] as { layout?: 'mini' | 'sidebar'; push?: boolean } | undefined
+      if (h?.layout) setLayout(h.layout)
+      if (h?.push !== undefined) setPush(h.push)
+    })
     void api.getKeyStatus().then(setKeyStatus)
     void api.isFake().then(setFake)
     const pick = async () => {
@@ -151,6 +160,7 @@ export default function App() {
       }
       else if (msg.tm === 'jump') playerRef.current?.jumpTo(msg.segId, msg.offset)
       else if (msg.tm === 'toggle') playerRef.current?.toggle()
+      else if (msg.tm === 'layout' && msg.layout !== 'hidden') setLayout(msg.layout)
     }
     chrome.runtime.onMessage.addListener(onMsg)
     return () => chrome.runtime.onMessage.removeListener(onMsg)
@@ -177,7 +187,8 @@ export default function App() {
       title: page.title,
       segments: segs,
       order,
-      highlight: (cmd: HighlightCmd) => void toPage(tab.id, tab.url, { tm: 'highlight', cmd })
+      highlight: (cmd: HighlightCmd) => void toPage(tab.id, tab.url, { tm: 'highlight', cmd }),
+      bubble: (segId, text) => void toPage(tab.id, tab.url, { tm: 'bubble', segId, text })
     })
     p.prefs = prefsRef.current
     void (async () => {
@@ -211,6 +222,12 @@ export default function App() {
     if (!tab) return
     void toPage(tab.id, tab.url, { tm: 'state', active: st.status !== 'idle', toggleKey: prefs.toggleKey })
   }, [st.status !== 'idle', prefs.toggleKey, tab])
+
+  // ---------- 頁面上的容器 ----------
+  const hostCall = (action: HostAction) => tab && void toPage(tab.id, tab.url, { tm: 'host', action })
+  useEffect(() => {
+    document.documentElement.classList.toggle('mini-layout', layout === 'mini')
+  }, [layout])
 
   // ---------- 費用估算（不呼叫 AI） ----------
   useEffect(() => {
@@ -333,6 +350,59 @@ export default function App() {
         ? `已解讀：${complete.map((s) => ({ summary: '重點', paragraphs: '逐段', images: '圖片', selection: '選取' })[s]).join('、')}`
         : '新頁面，尚未解讀'
   const canPlay = !!player && items.length > 0
+  const needInterpret = mode === 'explain' && !prefs.scopes.every((sc) => complete.includes(sc))
+  const money = (e: CostEstimate | null) =>
+    !e ? '' : `${e.chars.toLocaleString()} 字${e.images ? `、${e.images} 張圖` : ''}・${e.usd === null ? '費用依官方價格' : e.usd === 0 ? '免費' : `約 US$${e.usd.toFixed(3)}`}`
+
+  // 小播放列（預設）：原網頁是主角，介面只留基本操作
+  if (layout === 'mini') {
+    const miniStatus =
+      pageState === 'loading'
+        ? '讀取中…'
+        : pageState === 'pdf'
+          ? 'PDF：打開側邊欄用 TeachMe 開啟'
+          : pageState !== 'ready'
+            ? (pageError ?? '這頁不能用')
+            : st.status === 'waiting'
+              ? '解讀中，回來就接著播'
+              : st.status !== 'idle' && items.length
+                ? `${Math.min(st.index + 1, items.length)}/${items.length}`
+                : noAi
+                  ? '未設定 AI・可以朗讀原文'
+                  : items.length
+                    ? `${items.length} 段`
+                    : pageStatus
+    return (
+      <MiniBar
+        st={st}
+        canPlay={canPlay || running}
+        mode={mode}
+        noAi={noAi}
+        rate={prefs.rate}
+        needInterpret={needInterpret}
+        running={running}
+        progress={progress}
+        estimateText={money(estimate)}
+        status={miniStatus}
+        error={error}
+        onToggle={() => void togglePlay()}
+        onPrevSentence={() => player?.prevSentence()}
+        onNextSentence={() => player?.nextSentence()}
+        onMode={(m) => changePrefs({ ...prefs, mode: m })}
+        onRate={(r) => changePrefs({ ...prefs, rate: r })}
+        onInterpret={() => void startInterpret()}
+        onStop={stopInterpret}
+        onAsk={(q) => void player?.ask(q, { style: prefs.style, customStyle: prefs.customStyle })}
+        onExpand={() => {
+          setLayout('sidebar')
+          hostCall({ type: 'layout', layout: 'sidebar' })
+        }}
+        onClose={() => hostCall({ type: 'hide' })}
+        onDragStart={(x, y) => hostCall({ type: 'drag', kind: 'move', x, y })}
+        onHeight={(h) => hostCall({ type: 'miniHeight', height: h })}
+      />
+    )
+  }
 
   return (
     <div className="panel-app">
@@ -350,7 +420,51 @@ export default function App() {
         <button className="icon-btn" onClick={() => setShowSettings(true)} title="AI 設定" aria-label="AI 設定">
           <IconSettings />
         </button>
+        <button
+          className="btn ghost small-btn"
+          onClick={() => {
+            setPush(!push)
+            hostCall({ type: 'push', push: !push })
+          }}
+          title={push ? '改成浮在頁面上' : '改成推開原頁'}
+        >
+          {push ? '推開' : '浮動'}
+        </button>
+        <button
+          className="icon-btn small"
+          onClick={() => {
+            setLayout('mini')
+            hostCall({ type: 'layout', layout: 'mini' })
+          }}
+          title="收合成小播放列"
+          aria-label="收合"
+        >
+          ⇥
+        </button>
+        <button className="icon-btn small" onClick={() => hostCall({ type: 'hide' })} title="關閉 TeachMe" aria-label="關閉">
+          <IconClose size={16} />
+        </button>
       </header>
+      {page && (
+        <PlayerBar
+          status={st.status}
+          index={st.index}
+          total={items.length}
+          segmentCount={page.segments.length}
+          generating={running ? progress : null}
+          canStart={canPlay || running}
+          onToggle={() => void togglePlay()}
+          onPrev={() => player?.prev()}
+          onNext={() => player?.next()}
+          onSeek={(i) => player?.seek(i)}
+          onAsk={() => {
+            player?.pause()
+            setAsking(true)
+          }}
+        >
+          <PlaybackSettings prefs={prefs} noAi={noAi} onChange={changePrefs} />
+        </PlayerBar>
+      )}
 
       <main className="p-body">
         {pageState === 'unsupported' && (
@@ -410,7 +524,7 @@ export default function App() {
               />
             )}
             <QaCard st={st} />
-            {st.status !== 'idle' && (
+            {st.status !== 'idle' && prefs.showSubtitles && (
               <NowCard
                 st={st}
                 item={item}
@@ -428,9 +542,9 @@ export default function App() {
                 <div className="card-label">怎麼用</div>
                 <p>
                   {mode === 'original'
-                    ? `找到 ${items.length} 段。按下方 ▶ 開始逐字朗讀。`
+                    ? `找到 ${items.length} 段。按上方 ▶ 開始逐字朗讀。`
                     : items.length
-                      ? `${items.length} 段解說準備好了，按下方 ▶ 開始。`
+                      ? `${items.length} 段解說準備好了，按上方 ▶ 開始。`
                       : '選好解讀範圍按「開始解讀」，第一批回來就能開始播。'}
                 </p>
                 <ul className="tips">
@@ -443,27 +557,6 @@ export default function App() {
           </>
         )}
       </main>
-
-      {page && (
-        <PlayerBar
-          status={st.status}
-          index={st.index}
-          total={items.length}
-          segmentCount={page.segments.length}
-          generating={running ? progress : null}
-          canStart={canPlay || running}
-          onToggle={() => void togglePlay()}
-          onPrev={() => player?.prev()}
-          onNext={() => player?.next()}
-          onSeek={(i) => player?.seek(i)}
-          onAsk={() => {
-            player?.pause()
-            setAsking(true)
-          }}
-        >
-          <PlaybackSettings prefs={prefs} noAi={noAi} onChange={changePrefs} />
-        </PlayerBar>
-      )}
 
       {showSettings && (
         <Settings

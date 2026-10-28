@@ -8,7 +8,8 @@ import type { ExtractResult, FromPage, ToPage } from '../../lib/messages'
 import { PdfDoc } from '../../lib/pdf/pdfDoc'
 import { mapped, isNoise } from '../../lib/content/extract'
 import { buildTextMap } from '../../lib/content/textmap'
-import { highlight as highlightMapped, tagSegments } from '../../lib/content/page'
+import { highlight as highlightMapped, segmentRect as mappedRect, tagSegments } from '../../lib/content/page'
+import { TeachMeHost } from '../../lib/sidebar/host'
 import { clausesOf } from '../../lib/shared/sentences'
 import '../../lib/styles.css'
 import './viewer.css'
@@ -18,6 +19,12 @@ type Doc =
   | { kind: 'docx'; segments: Segment[]; docKey: string; title: string; name: string }
 
 let current: Doc | null = null
+let myTabId: number | undefined
+/** 和網頁一樣的 TeachMe 容器（小播放列／側邊欄） */
+const host = new TeachMeHost(
+  async () => `${chrome.runtime.getURL('/sidebar.html')}?tabId=${myTabId ?? (await chrome.tabs.getCurrent())?.id}`,
+  (layout) => void chrome.runtime.sendMessage({ tm: 'layout', layout } satisfies FromPage).catch(() => {})
+)
 let ready: Promise<void> = new Promise(() => {})
 let markReady: () => void = () => {}
 let active = false
@@ -74,6 +81,7 @@ function App() {
       document.title = `${fileName} - TeachMe`
       setName(fileName)
       markReady()
+      if (!host.visible) void host.show()
       // 網址加一個記號，讓面板知道換了檔案（同一個檢視頁可以開好幾次不同的檔案）
       send({ tm: 'page-changed', url: `${location.href.split('#')[0]}#${Date.now()}` })
     } catch (e) {
@@ -139,7 +147,7 @@ function App() {
       {!name && !loading && (
         <button className="dropzone-box v-drop" onClick={pick}>
           <span className="dz-title">把 PDF 或 Word 檔拖到這裡</span>
-          <span className="dz-sub">或點一下選擇檔案；打開後按工具列的 TeachMe 圖示開始</span>
+          <span className="dz-sub">或點一下選擇檔案；打開後下方會出現 TeachMe 播放列</span>
         </button>
       )}
       {loading && <div className="v-loading"><div className="spinner" /> 開啟中…</div>}
@@ -152,6 +160,7 @@ function App() {
 // 面板送來的指令（只處理給這個分頁的）
 void chrome.tabs.getCurrent().then((me) => {
   const myId = me?.id
+  myTabId = myId
   ready = new Promise((r) => (markReady = r))
   chrome.runtime.onMessage.addListener((msg: ToPage, _s, reply) => {
     if (!msg || !('tm' in msg) || msg.target !== myId) return
@@ -185,6 +194,23 @@ void chrome.tabs.getCurrent().then((me) => {
     }
     if (msg.tm === 'selection') {
       reply([])
+      return
+    }
+    if (msg.tm === 'host') {
+      const a = msg.action
+      if (a.type === 'layout') host.setLayout(a.layout)
+      else if (a.type === 'push') host.setPush(a.push)
+      else if (a.type === 'miniHeight') host.setMiniHeight(a.height)
+      else if (a.type === 'drag') host.drag(a.kind, a.x, a.y)
+      else if (a.type === 'hide') host.hide()
+      else if (a.type === 'toggle') host.toggle()
+      reply(true)
+      return
+    }
+    if (msg.tm === 'bubble') {
+      const rect = msg.segId && msg.text ? (current?.kind === 'pdf' ? current.pdf.segmentRect(msg.segId) : mappedRect(msg.segId)) : null
+      host.bubble(rect, msg.text ?? undefined)
+      reply(true)
       return
     }
   })

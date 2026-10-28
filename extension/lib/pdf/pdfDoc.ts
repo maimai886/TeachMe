@@ -278,6 +278,15 @@ export class PdfDoc {
     this.onJump?.(id, offset)
   }
 
+  /** 某段在頁面上的位置（頁面座標；補充泡泡放在它下面） */
+  segmentRect(segId: string): { left: number; top: number; bottom: number } | null {
+    const p = this.segPage.get(segId)
+    if (!p) return null
+    const len = this.maps.get(segId)?.length ?? 0
+    const r = (len && this.rangeOf(p, segId, 0, len)?.getBoundingClientRect()) || p.el.getBoundingClientRect()
+    return { left: r.left + scrollX, top: r.top + scrollY, bottom: r.bottom + scrollY }
+  }
+
   /** 有圖的頁面各畫一張 JPEG 給 AI 看（只畫有圖的頁） */
   async loadImages(): Promise<Record<string, string>> {
     const out: Record<string, string> = {}

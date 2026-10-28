@@ -27,10 +27,13 @@ type Msg =
   | { bg: 'ask'; req: AskRequest }
   | { bg: 'openViewer'; src?: string; tabId?: number }
   | { bg: 'isFake' }
+  | { bg: 'myTabId' }
 
-async function handle(msg: Msg): Promise<unknown> {
+async function handle(msg: Msg, sender: chrome.runtime.MessageSender): Promise<unknown> {
   setDevBaseUrls(await devBaseUrls())
   switch (msg.bg) {
+    case 'myTabId':
+      return sender.tab?.id
     case 'keyStatus':
       return scriptKeyStatus()
     case 'isFake':
@@ -70,9 +73,40 @@ async function handle(msg: Msg): Promise<unknown> {
   }
 }
 
+/** 這個網址為什麼不能放 TeachMe；可以放的話回傳 null */
+function unsupportedReason(url: string): 'browser' | 'store' | 'pdf' | null {
+  if (url.startsWith(chrome.runtime.getURL(''))) return null // 擴充自己的檢視頁
+  if (!/^(https?|file):/.test(url)) return 'browser'
+  if (/^https:\/\/(chromewebstore\.google\.com|chrome\.google\.com\/webstore)/.test(url)) return 'store'
+  if (/\.pdf(\?|#|$)/i.test(url)) return 'pdf'
+  return null
+}
+
+/** 在分頁上打開／收起 TeachMe；內容腳本還沒載入（擴充裝好之前就開著的分頁）就先注入 */
+async function toggleOnTab(tab: chrome.tabs.Tab): Promise<void> {
+  if (!tab.id || !tab.url) return
+  const msg = { tm: 'host', action: { type: 'toggle' } }
+  if (tab.url.startsWith(viewerUrl())) {
+    await chrome.runtime.sendMessage({ ...msg, target: tab.id }).catch(() => {})
+    return
+  }
+  try {
+    await chrome.tabs.sendMessage(tab.id, msg)
+  } catch {
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content-scripts/content.js'] })
+    await new Promise((r) => setTimeout(r, 300))
+    await chrome.tabs.sendMessage(tab.id, msg).catch(() => {})
+  }
+}
+
 export default defineBackground(() => {
-  // 點工具列圖示（或 Alt+T）就在右邊打開控制台
-  void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {})
+  // 點工具列圖示（或 Alt+T）：在頁面上打開／收起 TeachMe（小播放列）
+  chrome.action.onClicked.addListener((tab) => void toggleOnTab(tab))
+  // 不能放 TeachMe 的頁面（chrome://、Chrome 線上應用程式商店、Chrome 內建的 PDF 檢視器）：點圖示改成跳出說明
+  const updatePopup = (tabId: number, url?: string) =>
+    void chrome.action.setPopup({ tabId, popup: url && unsupportedReason(url) ? 'notice.html' : '' }).catch(() => {})
+  chrome.tabs.onUpdated.addListener((id, info, tab) => (info.url || info.status === 'complete') && updatePopup(id, tab.url))
+  chrome.tabs.onActivated.addListener(({ tabId }) => void chrome.tabs.get(tabId).then((t) => updatePopup(tabId, t.url)))
 
   chrome.runtime.onInstalled.addListener(() => {
     chrome.contextMenus.create({
@@ -92,7 +126,7 @@ export default defineBackground(() => {
 
   chrome.runtime.onMessage.addListener((msg: Msg, _sender, reply) => {
     if (!msg || typeof msg !== 'object' || !('bg' in msg)) return
-    void handle(msg).then(reply, (e) => reply({ error: String(e) }))
+    void handle(msg, _sender).then(reply, (e) => reply({ error: String(e) }))
     return true
   })
 

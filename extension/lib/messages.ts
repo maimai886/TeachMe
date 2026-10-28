@@ -19,6 +19,18 @@ export type ToPage =
   | { tm: 'selection'; target?: number }
   /** PDF：有圖的頁面畫成 JPEG（解讀圖片時用） */
   | { tm: 'images'; target?: number }
+  /** 播放器控制頁面上的 TeachMe 容器：切換小播放列／側邊欄、推開或浮動、小播放列高度、開始拖動、關掉 */
+  | { tm: 'host'; target?: number; action: HostAction }
+  /** 段落的補充：在原頁那段旁邊顯示小泡泡；text 為 null 時收起 */
+  | { tm: 'bubble'; target?: number; segId: string | null; text: string | null }
+
+export type HostAction =
+  | { type: 'layout'; layout: 'mini' | 'sidebar' }
+  | { type: 'push'; push: boolean }
+  | { type: 'miniHeight'; height: number }
+  | { type: 'drag'; kind: 'move' | 'resize'; x: number; y: number }
+  | { type: 'hide' }
+  | { type: 'toggle' }
 
 export type FromPage =
   /** 網址變了（SPA、hash 路由）：面板要重新抓 */
@@ -27,6 +39,8 @@ export type FromPage =
   | { tm: 'jump'; segId: string; offset: number }
   /** 在頁面上按了暫停／繼續 */
   | { tm: 'toggle' }
+  /** 容器的樣子變了（iframe 依這個切換版面） */
+  | { tm: 'layout'; layout: 'mini' | 'sidebar' | 'hidden' }
 
 export interface ExtractResult {
   /** 檢視頁自己給（PDF 用檔案雜湊）；網頁由面板用網址算 */

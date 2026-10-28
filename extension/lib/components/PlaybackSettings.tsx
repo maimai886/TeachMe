@@ -140,6 +140,13 @@ export function PlaybackSettings(props: { prefs: PlaybackPrefs; noAi: boolean; o
           )}
           {!voices.length && <p className="muted small">找不到中文聲音。macOS：系統設定 → 輔助使用 → 朗讀內容 → 系統聲音 → 下載中文聲音。</p>}
           <label className="toggle">
+            <input type="checkbox" checked={p.showSubtitles} onChange={(e) => set({ showSubtitles: e.target.checked })} />
+            <span>
+              <b>在側邊欄顯示字幕</b>
+              <em>唸到哪裡主要看原頁的高亮</em>
+            </span>
+          </label>
+          <label className="toggle">
             <input type="checkbox" checked={p.subtitleTraditional} onChange={(e) => set({ subtitleTraditional: e.target.checked })} />
             <span>
               <b>字幕轉成繁體</b>

@@ -39,6 +39,8 @@ export interface PlayerHost {
   segments: Map<string, Segment>
   order: Map<string, number>
   highlight(cmd: HighlightCmd): void
+  /** 補充在原頁那段旁邊用小泡泡顯示；null 收起 */
+  bubble?(segId: string | null, text: string | null): void
 }
 
 const EXTRA_LEAD = '補充：'
@@ -142,9 +144,15 @@ export class LessonPlayer {
 
   // ---------- 播放 ----------
 
+  private bubbleFor = ''
+
   private goTo(index: number): void {
     this.unit = 0
     this.resumeAt = null
+    if (this.bubbleFor) {
+      this.bubbleFor = ''
+      this.host.bubble?.(null, null)
+    }
     this.set({ index, part: 'script', sentence: null, word: null })
     this.emitHighlight(this.items[index], null, null, true)
   }
@@ -199,6 +207,11 @@ export class LessonPlayer {
       const body = text.slice(from, u.end)
       const lead = u.part === 'extra' && u.start === 0 && from === 0 ? EXTRA_LEAD : ''
       const { voice, say } = this.voiceFor(body)
+      // 開始唸補充：在原頁那段旁邊顯示泡泡（換段時收起）
+      if (u.part === 'extra' && this.bubbleFor !== item.sourceId) {
+        this.bubbleFor = item.sourceId
+        this.host.bubble?.(item.sourceId, item.extra)
+      }
       this.set({ part: u.part, sentence: { start: u.start, end: u.end }, word: null })
       this.emitHighlight(item, u, item.verbatim && u.part === 'script' ? { start: from, end: from + 1 } : null, this.state.index !== lastIndex)
       lastIndex = this.state.index
@@ -267,6 +280,31 @@ export class LessonPlayer {
 
   next(): void {
     this.moveTo(this.state.index + 1)
+  }
+
+  /** 上一句／下一句（跨段時接到上一段的最後一句、下一段的第一句） */
+  nextSentence(): void {
+    const item = this.items[this.state.index]
+    if (!item) return
+    if (this.unit + 1 < this.units(item).length) return this.restartAtUnit(this.unit + 1)
+    this.moveTo(this.state.index + 1, true)
+  }
+
+  prevSentence(): void {
+    if (this.unit > 0) return this.restartAtUnit(this.unit - 1)
+    const prev = this.items[this.state.index - 1]
+    if (!prev) return this.restartAtUnit(0)
+    this.stop()
+    this.goTo(this.state.index - 1)
+    this.unit = Math.max(0, this.units(prev).length - 1)
+    this.play()
+  }
+
+  private restartAtUnit(k: number): void {
+    this.stop()
+    this.unit = k
+    this.resumeAt = null
+    this.play()
   }
   prev(): void {
     this.moveTo(this.unit > 0 ? this.state.index : this.state.index - 1)
