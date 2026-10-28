@@ -21,6 +21,8 @@ export interface PlaybackPrefs extends LessonOptions {
   scopes: Scope[]
   /** 側邊欄的字幕（預設關：唸到哪裡主要看原頁的高亮） */
   showSubtitles: boolean
+  /** 預設範圍補上逐段解說的遷移做過了 */
+  scopesMigrated?: boolean
 }
 
 const KEY = 'teachme.playback'
@@ -42,6 +44,12 @@ export async function loadPrefs(): Promise<PlaybackPrefs> {
   const raw = ((await chrome.storage.local.get(KEY))[KEY] ?? {}) as Partial<PlaybackPrefs>
   const p = { ...DEFAULT_PREFS, ...raw }
   if (!STYLES.some((s) => s.id === p.style)) p.style = DEFAULT_PREFS.style
+  // 舊設定只勾了全頁重點：解讀完 ▶ 沒東西可播。補上逐段解說（只補一次，之後使用者取消就照他的）
+  if (!raw.scopesMigrated) {
+    if (!p.scopes.includes('paragraphs')) p.scopes = [...p.scopes, 'paragraphs']
+    p.scopesMigrated = true
+    savePrefs(p)
+  }
   return p
 }
 

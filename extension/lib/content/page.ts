@@ -3,6 +3,7 @@
 import type { ExtractResult, FromPage, HighlightCmd, HostAction, ToPage } from '../messages'
 import { extract, mapped, selectedIds, waitStable } from './extract'
 import { indexOf, rangeOf } from './textmap'
+import { Glide } from './glide'
 
 const STYLE_ID = 'teachme-style'
 const IMG_ATTR = 'data-teachme-hl'
@@ -12,6 +13,9 @@ let active = false
 let toggleKey = ' '
 let marker: HTMLDivElement | null = null
 let currentSeg: string | null = null
+/** 目前這一小句：浮動色塊，換句時滑過去 */
+let glide: Glide | null = null
+const clauseLayer = () => (glide ??= new Glide())
 
 const send = (msg: FromPage) => chrome.runtime.sendMessage(msg).catch(() => {})
 
@@ -22,7 +26,6 @@ function ensureStyle(): void {
   // ::highlight 只改背景色，不會蓋住字；淺色、深色網頁都看得到（半透明黃＋橘）
   style.textContent = `
 ::highlight(teachme-para){background-color:rgba(255,214,10,.16)}
-::highlight(teachme-clause){background-color:rgba(255,176,0,.45)}
 ::highlight(teachme-word){background-color:rgba(255,120,0,.55)}
 img[${IMG_ATTR}]{outline:4px solid rgba(255,176,0,.9)!important;outline-offset:3px!important}
 html.teachme-active [${SEG_ATTR}]:hover{outline:1px dashed rgba(255,150,0,.7);outline-offset:3px;cursor:pointer}
@@ -40,7 +43,7 @@ function setHighlight(name: string, ranges: Range[]): void {
 
 function clearAll(): void {
   setHighlight('teachme-para', [])
-  setHighlight('teachme-clause', [])
+  clauseLayer().set([])
   setHighlight('teachme-word', [])
   for (const el of document.querySelectorAll(`[${IMG_ATTR}]`)) el.removeAttribute(IMG_ATTR)
 }
@@ -76,7 +79,7 @@ export function highlight(cmd: HighlightCmd): void {
   const para = rangeOf(m.map, 0, m.map.text.length)
   setHighlight('teachme-para', para ? [para] : [])
   const clauseRanges = (cmd.clauses ?? []).map((c) => rangeOf(m.map!, c.start, c.end)).filter((r): r is Range => !!r)
-  setHighlight('teachme-clause', clauseRanges)
+  clauseLayer().set(clauseRanges)
   const clause = clauseRanges[0] ?? null
   const word = cmd.word ? rangeOf(m.map, cmd.word.start, cmd.word.end) : null
   setHighlight('teachme-word', word ? [word] : [])
@@ -98,10 +101,10 @@ const editable = (el: EventTarget | null) =>
 
 function onKey(e: KeyboardEvent): void {
   if (!active || editable(e.target) || e.metaKey || e.ctrlKey) return
-  if (e.key !== toggleKey) return
+  if (e.key !== toggleKey && e.key !== '/') return
   e.preventDefault()
   e.stopPropagation()
-  send({ tm: 'toggle' })
+  send(e.key === toggleKey ? { tm: 'toggle' } : { tm: 'ask' })
 }
 
 /** 點原文：從點到的那個字開始唸。連結、按鈕照原本的功能；按住 Alt 點連結才跳過去唸 */

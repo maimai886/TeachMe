@@ -1,5 +1,6 @@
 // Claude（@anthropic-ai/sdk）：串流、結構化輸出、系統提示快取；新模型加上伺服器端備援
 import Anthropic from '@anthropic-ai/sdk'
+import { recordUsage } from './usage'
 import { ImageUnsupportedError, looksLikeNoVision, type ChatRequest, type Provider } from './types'
 
 /** 支援 fallbacks: "default" 的模型（被安全分類器誤擋時伺服器自動改用合適的模型重跑） */
@@ -41,6 +42,12 @@ export function anthropicProvider(apiKey: string): Provider {
           { signal: req.signal }
         )
         const msg = await stream.finalMessage()
+        recordUsage(msg.model ?? req.model, {
+          input: msg.usage.input_tokens,
+          output: msg.usage.output_tokens,
+          cacheRead: msg.usage.cache_read_input_tokens ?? 0,
+          cacheWrite: msg.usage.cache_creation_input_tokens ?? 0
+        })
         if (msg.stop_reason === 'refusal') throw new Error('Claude 拒絕回應這個請求')
         if (msg.stop_reason === 'max_tokens') throw new Error('回應太長被截斷（max_tokens）')
         return msg.content

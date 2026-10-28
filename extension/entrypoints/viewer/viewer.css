@@ -14,6 +14,5 @@ html, body, #root { height: auto; overflow: visible; }
 .docx table { border-collapse: collapse; }
 .docx td, .docx th { border: 1px solid var(--line); padding: 4px 8px; }
 ::highlight(teachme-para) { background-color: rgba(255, 214, 10, 0.18); }
-::highlight(teachme-clause) { background-color: rgba(255, 176, 0, 0.45); }
 ::highlight(teachme-word) { background-color: rgba(255, 120, 0, 0.55); }
 .textLayer span[data-seg] { cursor: pointer; }

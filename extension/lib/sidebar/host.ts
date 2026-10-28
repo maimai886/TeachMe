@@ -22,6 +22,11 @@ const DEFAULTS: HostState = { visible: false, layout: 'mini', width: 340, push: 
 const MIN_WIDTH = 320
 const MAX_PUSH_RATIO = 0.3
 const PUSH_STYLE_ID = 'teachme-push-style'
+/** 動畫：150–250 ms、ease-out；系統設定「減少動態效果」時不做 */
+const EASE = 'cubic-bezier(.2,.8,.2,1)'
+const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches
+const animate = (el: Element, frames: Keyframe[], ms = 200) =>
+  reducedMotion() ? null : el.animate(frames, { duration: ms, easing: EASE })
 
 const CSS_TEXT = `
 :host { all: initial; }
@@ -36,7 +41,7 @@ const CSS_TEXT = `
 .bubble {
   position: absolute; z-index: 2147483645; max-width: min(420px, 80vw); padding: 10px 14px 10px 12px; border-radius: 12px;
   background: #fffbea; color: #3d3200; border: 1px solid #f0d36b; box-shadow: 0 4px 16px rgba(0,0,0,.15);
-  font: 14px/1.6 -apple-system, BlinkMacSystemFont, 'PingFang TC', 'Noto Sans TC', sans-serif; transition: opacity .2s;
+  font: 14px/1.6 -apple-system, BlinkMacSystemFont, 'PingFang TC', 'Noto Sans TC', sans-serif;
 }
 .bubble b { color: #9a6b00; margin-right: 6px; }
 .bubble button { all: unset; cursor: pointer; float: right; margin-left: 8px; color: #9a6b00; font-size: 16px; line-height: 1; }
@@ -53,6 +58,8 @@ export class TeachMeHost {
   private miniWidth = 520
   private miniHeight = 64
   private fadeTimer = 0
+  /** 正在拖拉寬度：每一步直接改，不做推開動畫 */
+  private dragging = false
 
   constructor(private frameSrc: () => Promise<string>, private notifyLayout: (layout: Layout | 'hidden') => void) {
     const host = document.createElement('teachme-host')
@@ -90,16 +97,42 @@ export class TeachMeHost {
       this.frame.setAttribute('allowtransparency', 'true')
       this.frame.src = await this.frameSrc()
       this.root.append(this.frame)
-    }
-    this.apply()
+      this.apply()
+      this.enter()
+    } else this.apply()
     this.save()
+  }
+
+  /** 出現：小播放列從下面淡入浮上來，側邊欄從右邊滑進來 */
+  private enter(): void {
+    if (!this.frame) return
+    animate(
+      this.frame,
+      this.state.layout === 'mini'
+        ? [{ opacity: 0, transform: 'translateY(12px) scale(.98)' }, { opacity: 1, transform: 'none' }]
+        : [{ transform: 'translateX(100%)' }, { transform: 'none' }],
+      this.state.layout === 'mini' ? 200 : 240
+    )
   }
 
   hide(): void {
     this.state.visible = false
-    this.frame?.remove()
+    const f = this.frame
     this.frame = null
+    const layout = this.state.layout
+    // 先收起頁面（推開的寬度一次還原），容器在上面滑出去
     this.apply()
+    if (f) {
+      const a = animate(
+        f,
+        layout === 'mini'
+          ? [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateY(12px) scale(.98)' }]
+          : [{ transform: 'none' }, { transform: 'translateX(100%)' }],
+        180
+      )
+      if (a) a.onfinish = () => f.remove()
+      else f.remove()
+    }
     this.save()
     this.notifyLayout('hidden')
   }
@@ -110,8 +143,10 @@ export class TeachMeHost {
   }
 
   setLayout(layout: Layout): void {
+    if (layout === this.state.layout) return
     this.state.layout = layout
     this.apply()
+    this.enter()
     this.save()
   }
 
@@ -173,12 +208,15 @@ export class TeachMeHost {
   private setPushMargin(px: number): void {
     let style = document.getElementById(PUSH_STYLE_ID)
     if (!px) {
-      style?.remove()
-      for (const [el, o] of this.moved) {
-        el.style.right = o.right
-        el.style.maxWidth = o.maxWidth
-      }
-      this.moved.clear()
+      if (!style) return
+      this.flip(() => {
+        style!.remove()
+        for (const [el, o] of this.moved) {
+          el.style.right = o.right
+          el.style.maxWidth = o.maxWidth
+        }
+        this.moved.clear()
+      })
       return
     }
     if (!style) {
@@ -186,8 +224,29 @@ export class TeachMeHost {
       style.id = PUSH_STYLE_ID
       ;(document.head ?? document.documentElement).append(style)
     }
-    style.textContent = `html{margin-right:${Math.round(px)}px!important;position:relative!important;transition:margin-right .2s}`
-    this.moveFixed(px)
+    const css = `html{margin-right:${Math.round(px)}px!important;position:relative!important}`
+    if (style.textContent === css) return this.moveFixed(px)
+    this.flip(() => {
+      style!.textContent = css
+      this.moveFixed(px)
+    })
+  }
+
+  /**
+   * 推開／收回的動畫：寬度只改一次（不讓網頁每一格都重排），
+   * 再用 transform 把內容從原本的位置滑到新位置（FLIP）。
+   */
+  private flip(change: () => void): void {
+    const probe = () => {
+      const el = document.elementFromPoint(innerWidth * 0.3, innerHeight * 0.4)
+      return el && !el.closest('teachme-host') ? el.getBoundingClientRect().left : null
+    }
+    const before = reducedMotion() || this.dragging ? null : probe()
+    change()
+    const after = before === null ? null : probe()
+    const body = document.body
+    if (before === null || after === null || !body || Math.abs(before - after) < 2) return
+    animate(body, [{ transform: `translateX(${before - after}px)` }, { transform: 'none' }], 220)
   }
 
   private moveFixed(px: number): void {
@@ -235,6 +294,7 @@ export class TeachMeHost {
     overlay.className = `overlay ${kind === 'resize' ? 'ew' : ''}`
     this.root.append(overlay)
     const s0 = { ...this.state }
+    this.dragging = true
     // iframe 裡的座標換成頁面座標
     const rect = this.frame?.getBoundingClientRect()
     const ox = kind === 'move' && rect ? rect.left + startX : startX
@@ -249,6 +309,7 @@ export class TeachMeHost {
       this.apply()
     }
     const up = () => {
+      this.dragging = false
       overlay.remove()
       window.removeEventListener('pointermove', move, true)
       window.removeEventListener('pointerup', up, true)
@@ -268,16 +329,20 @@ export class TeachMeHost {
 
   /** 段落的補充：在原頁那段下方顯示一個小泡泡（浮動層，不改排版）；rect 是頁面座標 */
   bubble(rect: { left: number; top: number; bottom: number } | null, text?: string): void {
-    if (!rect || !text) {
-      this.bubbleEl?.remove()
+    const old = this.bubbleEl
+    if (old && (!rect || !text || old.dataset.text !== text)) {
+      // 收起或換一段：舊的淡出
       this.bubbleEl = null
-      return
+      const a = animate(old, [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateY(-4px)' }], 160)
+      if (a) a.onfinish = () => old.remove()
+      else old.remove()
     }
-    if (!this.bubbleEl) {
-      this.bubbleEl = document.createElement('div')
-      this.bubbleEl.className = 'bubble'
-      this.root.append(this.bubbleEl)
-    }
+    if (!rect || !text) return
+    if (this.bubbleEl) return this.placeBubble(this.bubbleEl, rect)
+    this.bubbleEl = document.createElement('div')
+    this.bubbleEl.className = 'bubble'
+    this.bubbleEl.dataset.text = text
+    this.root.append(this.bubbleEl)
     const b = this.bubbleEl
     b.replaceChildren()
     const close = document.createElement('button')
@@ -287,6 +352,11 @@ export class TeachMeHost {
     const label = document.createElement('b')
     label.textContent = '補充'
     b.append(close, label, document.createTextNode(text))
+    this.placeBubble(b, rect)
+    animate(b, [{ opacity: 0, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }], 200)
+  }
+
+  private placeBubble(b: HTMLDivElement, rect: { left: number; bottom: number }): void {
     b.style.left = `${Math.max(8, rect.left)}px`
     b.style.top = `${rect.bottom + 8}px`
   }

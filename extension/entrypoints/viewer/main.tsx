@@ -220,9 +220,9 @@ void chrome.tabs.getCurrent().then((me) => {
 window.addEventListener(
   'keydown',
   (e) => {
-    if (!active || e.key !== toggleKey || (e.target as HTMLElement).closest('input, textarea, select, [contenteditable]')) return
+    if (!active || (e.key !== toggleKey && e.key !== '/') || (e.target as HTMLElement).closest('input, textarea, select, [contenteditable]')) return
     e.preventDefault()
-    send({ tm: 'toggle' })
+    send(e.key === toggleKey ? { tm: 'toggle' } : { tm: 'ask' })
   },
   true
 )

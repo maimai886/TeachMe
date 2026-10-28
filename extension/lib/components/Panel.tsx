@@ -236,21 +236,14 @@ type Recognition = {
   onend: (() => void) | null
 }
 
-/** 提問框：打字或按麥克風用講的（webkitSpeechRecognition）。麥克風要先在授權頁允許一次 */
-export function AskBox(props: { onSubmit: (q: string) => void; onClose: () => void; busy: boolean }) {
-  const [q, setQ] = useState('')
+/** 用講的輸入（webkitSpeechRecognition）。麥克風要先在授權頁允許一次；講完自動交給 onFinal */
+export function useVoiceInput(onText: (t: string) => void, onFinal: (t: string) => void) {
   const [listening, setListening] = useState(false)
   const [micNote, setMicNote] = useState<string | null>(null)
-  const ref = useRef<HTMLInputElement>(null)
   const rec = useRef<Recognition | null>(null)
-  useEffect(() => ref.current?.focus(), [])
+  const cb = useRef({ onText, onFinal })
+  cb.current = { onText, onFinal }
   useEffect(() => () => rec.current?.stop(), [])
-
-  const submit = (text = q) => {
-    if (!text.trim() || props.busy) return
-    props.onSubmit(text.trim())
-    setQ('')
-  }
 
   const listen = async () => {
     if (listening) return rec.current?.stop()
@@ -274,18 +267,33 @@ export function AskBox(props: { onSubmit: (q: string) => void; onClose: () => vo
         if (res.isFinal) finalText += res[0].transcript
         else interim += res[0].transcript
       }
-      setQ(finalText + interim)
+      cb.current.onText(finalText + interim)
     }
     r.onerror = (e) => setMicNote(e.error === 'not-allowed' ? '麥克風沒有權限' : `語音輸入失敗（${e.error}）`)
     r.onend = () => {
       setListening(false)
-      if (finalText.trim()) submit(finalText)
+      if (finalText.trim()) cb.current.onFinal(finalText)
     }
     rec.current = r
     setMicNote(null)
     setListening(true)
     r.start()
   }
+  return { listening, micNote, listen }
+}
+
+/** 提問框：打字或按麥克風用講的 */
+export function AskBox(props: { onSubmit: (q: string) => void; onClose: () => void; busy: boolean }) {
+  const [q, setQ] = useState('')
+  const ref = useRef<HTMLInputElement>(null)
+  useEffect(() => ref.current?.focus(), [])
+
+  const submit = (text = q) => {
+    if (!text.trim() || props.busy) return
+    props.onSubmit(text.trim())
+    setQ('')
+  }
+  const { listening, micNote, listen } = useVoiceInput(setQ, submit)
 
   return (
     <div className="askbox-wrap">

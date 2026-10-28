@@ -17,6 +17,8 @@ import { MiniBar } from '../components/MiniBar'
 import { IconClose, IconRefresh, IconSettings } from '../components/Icons'
 
 const WEB_SEGMENTER_VERSION = 5
+/** 全頁重點當成一個播放單位時用的 id（原頁上沒有對應段落，不會高亮） */
+const SUMMARY_ID = '__summary'
 const IDLE: PlayerState = { status: 'idle', index: 0, part: 'script', sentence: null, word: null, qa: null, answerWord: null, error: null }
 const noop = () => () => {}
 
@@ -160,6 +162,7 @@ export default function App() {
       }
       else if (msg.tm === 'jump') playerRef.current?.jumpTo(msg.segId, msg.offset)
       else if (msg.tm === 'toggle') playerRef.current?.toggle()
+      else if (msg.tm === 'ask') setAsking(true)
       else if (msg.tm === 'layout' && msg.layout !== 'hidden') setLayout(msg.layout)
     }
     chrome.runtime.onMessage.addListener(onMsg)
@@ -170,12 +173,23 @@ export default function App() {
   const request = (scopes: Scope[], selectedIds?: string[]): InterpretRequest | null =>
     page && { docKey: page.docKey, title: page.title, segments: page.segments, scopes, options: lessonOptions(prefsRef.current), selectedIds }
 
-  const playlist = (r: Interpretation): LectureItem[] => {
-    if (!page) return []
-    if (mode === 'original') return originalItems(page.segments)
-    if (r.items?.length) return r.items
-    return r.selection ?? []
+  /** 全頁重點唸出來的樣子（只有重點、還沒有逐段講稿時，▶ 就唸這個） */
+  const summaryItem = (r: Interpretation): LectureItem | null => {
+    if (!r.summary?.points.length) return null
+    const text = [...r.summary.points.map((p, i) => `第${i + 1}，${p}`), r.summary.conclusion].filter(Boolean).join('。').replace(/。+/g, '。')
+    return { sourceId: SUMMARY_ID, script: text, extra: '' }
   }
+
+  function playlistFor(r: Interpretation, m: typeof mode): LectureItem[] {
+    if (!page) return []
+    if (m === 'original') return originalItems(page.segments)
+    if (r.items?.length) return r.items
+    if (r.selection?.length) return r.selection
+    const sum = summaryItem(r)
+    return sum ? [sum] : []
+  }
+
+  const playlist = (r: Interpretation): LectureItem[] => playlistFor(r, mode)
 
   // 頁面、講法、風格變了：重建播放引擎，讀已經解讀過的部分（不呼叫 AI）
   useEffect(() => {
@@ -200,7 +214,7 @@ export default function App() {
       const r = loaded?.result ?? {}
       setResult(r)
       setComplete(loaded?.complete ?? [])
-      p.setItems(mode === 'original' ? originalItems(page.segments) : (r.items?.length ? r.items : (r.selection ?? [])), false)
+      p.setItems(playlistFor(r, mode), false)
       playerRef.current?.dispose()
       playerRef.current = p
       ;(window as unknown as { __tmPlayer: LessonPlayer }).__tmPlayer = p // 除錯用
@@ -247,17 +261,22 @@ export default function App() {
   }, [page, mode, prefs.scopes, prefs.style, prefs.detail, prefs.customStyle, keyStatus, running])
 
   // ---------- 開始解讀（唯一會呼叫 AI 的地方） ----------
-  const startInterpret = async () => {
-    if (!page || !tab) return
+  const startInterpret = async (scopesOverride?: Scope[]): Promise<boolean> => {
+    if (!page || !tab) return false
+    const scopes = scopesOverride ?? prefs.scopes
+    if (scopesOverride && scopesOverride.join() !== prefs.scopes.join()) changePrefs({ ...prefs, scopes: scopesOverride })
     setError(null)
     setNotice(null)
     let selectedIds: string[] | undefined
-    if (prefs.scopes.includes('selection')) {
+    if (scopes.includes('selection')) {
       selectedIds = (await toPage<string[]>(tab.id, tab.url, { tm: 'selection' })) ?? []
-      if (!selectedIds.length) return setError('「只解讀選取的部分」要先在網頁上反白一段文字')
+      if (!selectedIds.length) {
+        setError('「只解讀選取的部分」要先在網頁上反白一段文字')
+        return false
+      }
     }
-    const req = request(prefs.scopes, selectedIds)!
-    if (prefs.scopes.includes('images') && isViewerUrl(tab.url)) req.images = (await toPage<Record<string, string>>(tab.id, tab.url, { tm: 'images' })) ?? undefined
+    const req = request(scopes, selectedIds)!
+    if (scopes.includes('images') && isViewerUrl(tab.url)) req.images = (await toPage<Record<string, string>>(tab.id, tab.url, { tm: 'images' })) ?? undefined
     const port = chrome.runtime.connect({ name: 'interpret' })
     portRef.current = port
     setRunning(true)
@@ -282,6 +301,7 @@ export default function App() {
       playerRef.current?.setItems(playlist(resultRef.current), false)
     })
     port.postMessage(req)
+    return true
   }
   const resultRef = useRef(result)
   resultRef.current = result
@@ -300,8 +320,32 @@ export default function App() {
     }
   }
 
+  /** 真的不能播的時候：原因和一個可以點的修正動作（▶ 不會沒理由地變灰） */
+  const playBlocker = (): { reason: string; fix?: { label: string; run: () => void | Promise<unknown>; thenPlay?: boolean } } | null => {
+    if (pageState === 'loading') return { reason: '還在讀這一頁…' }
+    if (pageState === 'pdf') return { reason: '這是 PDF，要先用 TeachMe 開啟', fix: tab ? { label: '用 TeachMe 開啟', run: () => void chrome.runtime.sendMessage({ bg: 'openViewer', src: tab.url, tabId: tab.id }) } : undefined }
+    if (pageState !== 'ready') return { reason: pageError ?? '這一頁讀不到可以唸的文字', fix: tab ? { label: '重新讀取', run: () => void loadPage(tab) } : undefined }
+    if ((player?.lectureItems.length ?? 0) > 0 || running) return null
+    if (mode === 'explain') {
+      const scopes = prefs.scopes.includes('paragraphs') ? prefs.scopes : [...prefs.scopes, 'paragraphs' as Scope]
+      return {
+        reason: complete.length ? '還沒有逐段解說可以播' : '還沒解讀這一頁',
+        fix: { label: complete.length ? '補做逐段解說' : '開始解讀', run: () => startInterpret(scopes), thenPlay: true }
+      }
+    }
+    return { reason: '這一頁找不到可以唸的段落' }
+  }
+
   const togglePlay = async () => {
     if (!player) return
+    const block = playBlocker()
+    if (block && st.status === 'idle') {
+      if (!block.fix) return
+      const started = await block.fix.run()
+      // 按 ▶ 開始解讀：等第一段回來就自動開始唸
+      if (block.fix.thenPlay && started) player.setItems(player.lectureItems, true)
+      else return
+    }
     if (st.status === 'idle') {
       if (!player.voices.tw && !player.voices.cn) {
         const voices = await Speaker.voices()
@@ -321,14 +365,12 @@ export default function App() {
       if (e.key === prefs.toggleKey) {
         e.preventDefault()
         void togglePlay()
+      } else if (e.key === '/') {
+        e.preventDefault()
+        setAsking(true)
       } else if (st.status === 'idle') return
       else if (e.key === 'ArrowRight') player.next()
       else if (e.key === 'ArrowLeft') player.prev()
-      else if (e.key === '/') {
-        e.preventDefault()
-        player.pause()
-        setAsking(true)
-      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -354,7 +396,8 @@ export default function App() {
       : complete.length
         ? `已解讀：${complete.map((s) => ({ summary: '重點', paragraphs: '逐段', images: '圖片', selection: '選取' })[s]).join('、')}`
         : '新頁面，尚未解讀'
-  const canPlay = !!player && items.length > 0
+  const blocker = playBlocker()
+  const playHint = blocker && { reason: blocker.reason, fixLabel: blocker.fix?.label }
   const needInterpret = mode === 'explain' && !prefs.scopes.every((sc) => complete.includes(sc))
   const money = (e: CostEstimate | null) =>
     !e ? '' : `${e.chars.toLocaleString()} 字${e.images ? `、${e.images} 張圖` : ''}・${e.usd === null ? '費用依官方價格' : e.usd === 0 ? '免費' : `約 US$${e.usd.toFixed(3)}`}`
@@ -380,7 +423,9 @@ export default function App() {
     return (
       <MiniBar
         st={st}
-        canPlay={canPlay || running}
+        playHint={playHint}
+        asking={asking}
+        onAsking={setAsking}
         mode={mode}
         noAi={noAi}
         rate={prefs.rate}
@@ -457,7 +502,7 @@ export default function App() {
           total={items.length}
           segmentCount={page.segments.length}
           generating={running ? progress : null}
-          canStart={canPlay || running}
+          hint={playHint}
           onToggle={() => void togglePlay()}
           onPrev={() => player?.prev()}
           onNext={() => player?.next()}

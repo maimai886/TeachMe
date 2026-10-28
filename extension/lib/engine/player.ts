@@ -407,13 +407,14 @@ export class LessonPlayer {
 
   async ask(question: string, style: { style: string; customStyle: string }): Promise<void> {
     const q = question.trim()
-    const item = this.items[this.state.index]
-    const seg = item && this.host.segments.get(item.sourceId)
-    if (!q || !item || !seg) return
+    const all = [...this.host.segments.values()]
+    // 正在唸全頁重點（原頁沒有對應段落）或還沒開始播：拿第一段當上下文
+    const item = this.items[this.state.index] ?? { sourceId: all[0]?.id ?? '', script: '', extra: '' }
+    const seg = this.host.segments.get(item.sourceId) ?? all.find((s) => !s.figure)
+    if (!q || !seg) return
     this.stop()
     const id = this.runId
     this.set({ status: 'asking', qa: { question: q, answer: '' }, answerWord: null, error: null })
-    const all = [...this.host.segments.values()]
     const at = this.host.order.get(seg.id) ?? 0
     const req: AskRequest = {
       title: this.host.title,

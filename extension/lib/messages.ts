@@ -39,6 +39,8 @@ export type FromPage =
   | { tm: 'jump'; segId: string; offset: number }
   /** 在頁面上按了暫停／繼續 */
   | { tm: 'toggle' }
+  /** 在頁面上按了 /：打開提問 */
+  | { tm: 'ask' }
   /** 容器的樣子變了（iframe 依這個切換版面） */
   | { tm: 'layout'; layout: 'mini' | 'sidebar' | 'hidden' }
 

@@ -63,6 +63,10 @@ kbd {
 .bad { color: var(--danger); }
 
 /* ---------- 共用按鈕 ---------- */
+/* 按下去縮一點（transform，不會重排版面） */
+.btn, .icon-btn, .play-btn, .mode-switch button { transition: transform 0.15s ease-out, background-color 0.15s ease-out, filter 0.15s ease-out; }
+.btn:active:not(:disabled), .icon-btn:active:not(:disabled), .mode-switch button:active:not(:disabled) { transform: scale(0.93); }
+.play-btn:active:not(:disabled) { transform: scale(0.9); }
 .btn {
   display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 14px;
   border-radius: 10px; border: 1px solid var(--line); background: var(--surface); white-space: nowrap;
@@ -356,4 +360,9 @@ kbd {
 .small-btn { height: 28px; padding: 0 10px; font-size: 13px; }
 @media (max-width: 820px) {
   .mode-switch button { padding: 0 8px; font-size: 12px; }
+}
+
+/* 系統設定「減少動態效果」：動畫全部變成瞬間 */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }

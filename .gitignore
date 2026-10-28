@@ -9,3 +9,6 @@ src/renderer/public/pdfjs/
 .wxt/
 .output/
 extension/public/pdfjs/
+
+# 本機機密（API 金鑰等），不進 git
+ignore_data/

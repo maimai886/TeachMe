@@ -20,7 +20,8 @@ export function PlayerBar(props: {
   segmentCount: number
   /** 講稿產生進度 0–1；null 表示沒在產生 */
   generating: number | null
-  canStart: boolean
+  /** 不能播的原因和修正動作；null 表示可以播（▶ 永遠可以按：有原因時按下去做修正動作） */
+  hint: { reason: string; fixLabel?: string } | null
   onToggle: () => void
   onPrev: () => void
   onNext: () => void
@@ -42,8 +43,7 @@ export function PlayerBar(props: {
         <button
           className={`play-btn ${!started ? 'pulse' : ''}`}
           onClick={props.onToggle}
-          disabled={!started && !props.canStart}
-          title={started ? '暫停／繼續（空白鍵）' : '開始'}
+          title={started ? '暫停／繼續（空白鍵）' : props.hint ? `${props.hint.reason}${props.hint.fixLabel ? `\n按一下：${props.hint.fixLabel}` : ''}` : '開始'}
           aria-label={playing ? '暫停' : '播放'}
         >
           {playing ? <IconPause /> : <IconPlay />}
@@ -55,7 +55,7 @@ export function PlayerBar(props: {
 
       <div className="timeline">
         <div className="timeline-top">
-          <span className="state">{started ? STATUS_TEXT[props.status] : props.canStart ? '按 ▶ 開始' : STATUS_TEXT.idle}</span>
+          <span className="state">{started ? STATUS_TEXT[props.status] : props.hint ? (props.hint.fixLabel ? `${props.hint.reason}・按 ▶ ${props.hint.fixLabel}` : props.hint.reason) : '按 ▶ 開始'}</span>
           <span className="count">
             {started && props.total
               ? `${Math.min(props.index + 1, props.total)} / ${props.total} 段`

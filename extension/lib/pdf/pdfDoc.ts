@@ -7,6 +7,7 @@ import 'pdfjs-dist/web/pdf_viewer.css'
 import type { FigureBox, Segment } from '../shared/types'
 import type { HighlightCmd } from '../messages'
 import { findFigures } from './pdfFigures'
+import { Glide } from '../content/glide'
 import { segmentPage, SEGMENTER_VERSION, type ItemPos, type PdfTextItem } from './pdfSegments'
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
@@ -47,6 +48,8 @@ export class PdfDoc {
   private lastWidth = 0
   private current: HighlightCmd | null = null
   private box: HTMLDivElement | null = null
+  /** 目前這一小句：浮動色塊，換句時滑過去 */
+  private glide = new Glide()
   private scrollPending = false
 
   private constructor(private task: PDFDocumentLoadingTask, private container: HTMLElement) {
@@ -223,7 +226,10 @@ export class PdfDoc {
     const newSeg = cmd.segId !== this.current?.segId
     if (newSeg || cmd.scroll) this.scrollPending = true
     this.current = cmd
-    if (!cmd.segId) return ['teachme-para', 'teachme-clause', 'teachme-word'].forEach((n) => CSS.highlights.delete(n))
+    if (!cmd.segId) {
+      this.glide.set([])
+      return ['teachme-para', 'teachme-word'].forEach((n) => CSS.highlights.delete(n))
+    }
     const p = this.segPage.get(cmd.segId)
     if (!p) return
     if (!p.rendered) {
@@ -233,7 +239,8 @@ export class PdfDoc {
     }
     const fig = this.figBoxes.get(cmd.segId)
     if (fig) {
-      ;['teachme-para', 'teachme-clause', 'teachme-word'].forEach((n) => CSS.highlights.delete(n))
+      ;['teachme-para', 'teachme-word'].forEach((n) => CSS.highlights.delete(n))
+      this.glide.set([])
       const box = document.createElement('div')
       box.className = 'tm-hlbox'
       const W = p.el.clientWidth
@@ -249,7 +256,7 @@ export class PdfDoc {
     const para = this.rangeOf(p, cmd.segId, 0, len)
     set('teachme-para', para ? [para] : [])
     const clauses = (cmd.clauses ?? []).map((c) => this.rangeOf(p, cmd.segId!, c.start, c.end)).filter((r): r is Range => !!r)
-    set('teachme-clause', clauses)
+    this.glide.set(clauses)
     const word = cmd.word ? this.rangeOf(p, cmd.segId, cmd.word.start, cmd.word.end) : null
     set('teachme-word', word ? [word] : [])
     const target = clauses[0] ?? para
