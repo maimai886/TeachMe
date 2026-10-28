@@ -20,6 +20,7 @@ interface LectureView {
   generating: boolean
   progress: number
   error: string | null
+  notice?: string | null
 }
 
 const EMPTY_LECTURE: LectureView = { items: [], complete: false, generating: false, progress: 0, error: null }
@@ -77,7 +78,8 @@ export default function App() {
         complete: p.lecture.complete,
         generating,
         progress: p.progress,
-        error: p.error ?? null
+        error: p.error ?? null,
+        notice: p.notice ?? null
       })
       player?.setItems(p.lecture.items, generating)
     })
@@ -251,13 +253,11 @@ export default function App() {
     }
   }
 
-  /** 換語氣：講稿是另一份。讀本機的那份；上課中就直接用新語氣接著上（沒有就重新產生） */
-  const changeStyle = async (style: LectureStyle) => {
-    if (style === prefs.style) return
-    const next = { ...prefs, style }
-    setPrefs(next)
-    prefsRef.current = next
-    savePrefs(next)
+  /**
+   * 換語氣或換 AI 來源／模型：講稿是另一份。讀本機的那份（有的話留在同一段）；
+   * 上課中就直接用新設定接著上（沒有就重新產生）
+   */
+  const reloadLecture = async (style: LectureStyle) => {
     const src = sourceRef.current
     if (!src) return
     const wasStarted = st.status !== 'idle'
@@ -265,20 +265,43 @@ export default function App() {
     void window.teachme.cancelGenerate(src.docKey)
     playerRef.current?.dispose()
     const p = new LessonPlayer(src)
-    applyVoice(p, next)
+    applyVoice(p, prefsRef.current)
     const cached = await window.teachme.loadLecture(src.docKey, style, src.fingerprint)
     const lec = cached
       ? { ...EMPTY_LECTURE, items: cached.items, complete: cached.complete, progress: cached.complete ? 1 : 0 }
       : EMPTY_LECTURE
     if (cached) {
       p.setItems(cached.items, false)
-      if (at) p.jumpTo(at) // 新語氣的講稿已經有了：留在同一段
+      if (at) p.jumpTo(at)
     }
     setLecture(lec)
     playerRef.current = p
     setPlayer(p)
-    if (wasStarted && (keyStatus?.hasKey || lec.complete)) startLesson(p, src, lec)
+    const ks = await window.teachme.getKeyStatus()
+    if (wasStarted && (ks.hasKey || lec.complete)) startLesson(p, src, lec)
   }
+
+  const changeStyle = async (style: LectureStyle) => {
+    if (style === prefs.style) return
+    const next = { ...prefs, style }
+    setPrefs(next)
+    prefsRef.current = next
+    savePrefs(next)
+    await reloadLecture(style)
+  }
+
+  /** 關掉設定時：講稿用的 AI 換了就換一份講稿 */
+  const scriptAiRef = useRef('')
+  const closeSettings = async () => {
+    setShowSettings(false)
+    const v = await window.teachme.llm.get()
+    const now = `${v.script.provider}:${v.script.model}`
+    if (scriptAiRef.current && now !== scriptAiRef.current) await reloadLecture(prefsRef.current.style)
+    scriptAiRef.current = now
+  }
+  useEffect(() => {
+    void window.teachme.llm.get().then((v) => (scriptAiRef.current = `${v.script.provider}:${v.script.model}`))
+  }, [])
 
   const item = lecture.items[st.index] ?? player?.lectureItems[st.index]
   const started = st.status !== 'idle'
@@ -393,7 +416,7 @@ export default function App() {
         {mode && (
           <div className="side">
             {asking && <AskBox onSubmit={submitQuestion} onClose={() => setAsking(false)} busy={st.status === 'asking'} />}
-            <LessonPanel st={st} item={item} segmentCount={source?.segments.length ?? 0} error={error} hint={webHint} />
+            <LessonPanel st={st} item={item} segmentCount={source?.segments.length ?? 0} error={error} notice={lecture.notice ?? null} hint={webHint} />
           </div>
         )}
         {!mode && (
@@ -440,7 +463,7 @@ export default function App() {
         <Settings
           keyStatus={keyStatus}
           onKeyStatus={setKeyStatus}
-          onClose={() => setShowSettings(false)}
+          onClose={() => void closeSettings()}
         />
       )}
     </div>

@@ -5,6 +5,8 @@ import type { PlaybackPrefs } from '../engine/prefs'
 import { IconVolume } from './Icons'
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2]
+/** 1 → "1"、1.25 → "1.25"、1.5 → "1.5" */
+const fmt = (r: number) => String(Math.round(r * 100) / 100)
 
 /** 播放列右邊的「播放設定」：速度、聲音、音量、語氣。改了立刻生效 */
 export function PlaybackSettings(props: {
@@ -49,14 +51,14 @@ export function PlaybackSettings(props: {
   return (
     <div className="pb-settings" ref={ref}>
       <button className="btn ghost speed-btn" onClick={() => setOpen((o) => !o)} title="速度、聲音、語氣" aria-expanded={open}>
-        <IconVolume /> <span className="speed-val">{p.rate.toFixed(p.rate % 1 ? 2 : 1).replace(/0$/, '')}x</span>
+        <IconVolume /> <span className="speed-val">{fmt(p.rate)}x</span>
         <span className="style-val hide-narrow">{styleLabel}</span>
       </button>
       {open && (
         <div className="popover" role="dialog" aria-label="播放設定">
           <div className="pop-row">
             <div className="pop-label">
-              速度 <b>{p.rate.toFixed(2).replace(/0$/, '')}x</b>
+              速度 <b>{fmt(p.rate)}x</b>
             </div>
             <input type="range" min={0.5} max={2} step={0.05} value={p.rate} onChange={(e) => set({ rate: Number(e.target.value) })} />
             <div className="chips">

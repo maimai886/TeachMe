@@ -1,8 +1,8 @@
-// 本機儲存：講稿快取（userData/lectures/<docKey>.json）和 API 金鑰（userData/settings.json，能加密就加密）。
+// 本機儲存：講稿快取（userData/lectures/），以及 AI 來源設定和各家金鑰（userData/settings.json，金鑰用 safeStorage 加密）。
 import { app, safeStorage } from 'electron'
 import { mkdir, readFile, writeFile, rename } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { KeyStatus, Lecture } from '@shared/types'
+import type { KeyStatus, Lecture, LlmSettingsPatch, LlmTask, ProviderId } from '@shared/types'
 
 /** 測試模式：不呼叫 Claude，講稿和回答用假資料（見 claude.ts） */
 export const FAKE_LLM = process.env.TEACHME_FAKE_LLM === '1'
@@ -43,45 +43,97 @@ export async function saveLecture(lecture: Lecture): Promise<void> {
 }
 
 interface Settings {
-  /** safeStorage 加密後的 base64；safeStorage 不能用時存明文 */
+  /** 舊版只存 Claude 的金鑰（safeStorage 加密後的 base64；safeStorage 不能用時存明文） */
   apiKey?: string
   apiKeyEncrypted?: boolean
+  /** 各家的金鑰，格式同上 */
+  keys?: Partial<Record<ProviderId, { value: string; encrypted: boolean }>>
+  llm?: { script?: LlmTask; ask?: LlmTask; compatBaseUrl?: string }
 }
 
-export async function getSettingsKey(): Promise<string | null> {
-  const s = await readJson<Settings>(settingsPath())
-  if (!s?.apiKey) return null
-  if (!s.apiKeyEncrypted) return s.apiKey
+export const DEFAULT_LLM = {
+  script: { provider: 'anthropic', model: 'claude-sonnet-5-5' } as LlmTask,
+  ask: { provider: 'anthropic', model: 'claude-haiku-5-5' } as LlmTask,
+  compatBaseUrl: 'http://localhost:11434/v1'
+}
+
+/** 環境變數裡的金鑰 */
+const ENV_KEYS: Record<ProviderId, string[]> = {
+  anthropic: ['ANTHROPIC_API_KEY'],
+  openai: ['OPENAI_API_KEY'],
+  gemini: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'],
+  compat: ['TEACHME_COMPAT_API_KEY']
+}
+
+const readSettings = async () => (await readJson<Settings>(settingsPath())) ?? {}
+
+async function writeSettings(s: Settings): Promise<void> {
+  await mkdir(dir(), { recursive: true })
+  await writeJson(settingsPath(), s)
+}
+
+function decrypt(v: { value: string; encrypted: boolean }): string | null {
+  if (!v.encrypted) return v.value
   try {
-    return safeStorage.decryptString(Buffer.from(s.apiKey, 'base64'))
+    return safeStorage.decryptString(Buffer.from(v.value, 'base64'))
   } catch {
     return null
   }
 }
 
-export async function setSettingsKey(key: string): Promise<void> {
-  const s = (await readJson<Settings>(settingsPath())) ?? {}
-  const trimmed = key.trim()
-  if (!trimmed) {
-    delete s.apiKey
-    delete s.apiKeyEncrypted
-  } else if (safeStorage.isEncryptionAvailable()) {
-    s.apiKey = safeStorage.encryptString(trimmed).toString('base64')
-    s.apiKeyEncrypted = true
-  } else {
-    s.apiKey = trimmed
-    s.apiKeyEncrypted = false
-  }
-  await mkdir(dir(), { recursive: true })
-  await writeJson(settingsPath(), s)
+function storedKey(s: Settings, p: ProviderId): string | null {
+  const v = s.keys?.[p]
+  if (v) return decrypt(v)
+  if (p === 'anthropic' && s.apiKey) return decrypt({ value: s.apiKey, encrypted: !!s.apiKeyEncrypted })
+  return null
 }
 
-/** App 設定裡的金鑰優先，其次是環境變數 ANTHROPIC_API_KEY */
-export async function resolveApiKey(): Promise<{ key: string | null; status: KeyStatus }> {
-  if (FAKE_LLM) return { key: 'fake', status: { hasKey: true, source: 'fake' } }
-  const fromSettings = await getSettingsKey()
-  if (fromSettings) return { key: fromSettings, status: { hasKey: true, source: 'settings' } }
-  const fromEnv = process.env.ANTHROPIC_API_KEY?.trim()
-  if (fromEnv) return { key: fromEnv, status: { hasKey: true, source: 'env' } }
-  return { key: null, status: { hasKey: false, source: 'none' } }
+export async function setProviderKey(p: ProviderId, key: string): Promise<void> {
+  const s = await readSettings()
+  const trimmed = key.trim()
+  s.keys ??= {}
+  if (!trimmed) delete s.keys[p]
+  else if (safeStorage.isEncryptionAvailable())
+    s.keys[p] = { value: safeStorage.encryptString(trimmed).toString('base64'), encrypted: true }
+  else s.keys[p] = { value: trimmed, encrypted: false }
+  if (p === 'anthropic') {
+    delete s.apiKey
+    delete s.apiKeyEncrypted
+  }
+  await writeSettings(s)
+}
+
+/** App 設定裡的金鑰優先，其次是環境變數 */
+export async function resolveKey(p: ProviderId): Promise<{ key: string | null; source: 'settings' | 'env' | 'none' }> {
+  const fromSettings = storedKey(await readSettings(), p)
+  if (fromSettings) return { key: fromSettings, source: 'settings' }
+  for (const name of ENV_KEYS[p]) {
+    const v = process.env[name]?.trim()
+    if (v) return { key: v, source: 'env' }
+  }
+  return { key: null, source: 'none' }
+}
+
+export async function getLlmConfig(): Promise<{ script: LlmTask; ask: LlmTask; compatBaseUrl: string }> {
+  const l = (await readSettings()).llm ?? {}
+  return {
+    script: l.script ?? DEFAULT_LLM.script,
+    ask: l.ask ?? DEFAULT_LLM.ask,
+    compatBaseUrl: l.compatBaseUrl ?? DEFAULT_LLM.compatBaseUrl
+  }
+}
+
+export async function setLlmConfig(patch: LlmSettingsPatch): Promise<void> {
+  const s = await readSettings()
+  s.llm = { ...s.llm, ...patch }
+  await writeSettings(s)
+}
+
+/** 講稿用的 AI 能不能用（給畫面上的「尚未設定金鑰」提示） */
+export async function scriptKeyStatus(): Promise<KeyStatus> {
+  if (FAKE_LLM) return { hasKey: true, source: 'fake' }
+  const { script } = await getLlmConfig()
+  if (script.provider === 'compat') return { hasKey: true, source: 'settings' } // 本機服務不需要金鑰
+  const { source } = await resolveKey(script.provider)
+  return { hasKey: source !== 'none', source }
 }

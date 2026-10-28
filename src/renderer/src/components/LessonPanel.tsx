@@ -32,6 +32,7 @@ export function LessonPanel(props: {
   item: LectureItem | undefined
   segmentCount: number
   error: string | null
+  notice?: string | null
   hint: string | null
 }) {
   const { st, item } = props
@@ -45,6 +46,7 @@ export function LessonPanel(props: {
   return (
     <aside className="panel" ref={scrollRef}>
       {props.error && <div className="banner error">{props.error}</div>}
+      {props.notice && <div className="banner notice">{props.notice}</div>}
       {showQa && st.qa && (
         <section className="card qa-card">
           <div className="card-label">你的問題</div>

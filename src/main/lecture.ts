@@ -1,12 +1,9 @@
-// 呼叫 Claude：產生講稿（Sonnet 5.5，分批、結構化輸出）和回答插話提問（Haiku 5.5）。
-import Anthropic from '@anthropic-ai/sdk'
+// 講課的提示詞和流程：產生講稿（分批、結構化 JSON、可以附圖）和回答插話提問。實際呼叫哪一家 AI 由 llm/ 決定。
 import type { AskRequest, LectureItem, LectureStyle, Segment } from '@shared/types'
 import { fixCjkChars } from '@shared/text'
 import { FAKE_LLM } from './store'
 import type { PreparedImage } from './images'
-
-export const SCRIPT_MODEL = 'claude-sonnet-5-5'
-export const ASK_MODEL = 'claude-haiku-5-5'
+import { runJson, runText, type Part, type ResolvedTask } from './llm'
 
 /** 每批送出的原文字數上限：太大輸出會很久才回來，太小前後文會斷 */
 const CHUNK_CHARS = 6000
@@ -95,8 +92,8 @@ const formatSegments = (segs: Segment[]) => segs.map(formatSegment).join('\n\n')
 const imageKeyOf = (s: Segment) => s.figure?.imageKey ?? s.figure?.src
 
 /** 把這批的圖排在文字前面（每張圖前面一行說明它是哪個 [圖]） */
-function imageBlocks(chunk: Segment[], images: Map<string, PreparedImage>): Anthropic.ContentBlockParam[] {
-  const blocks: Anthropic.ContentBlockParam[] = []
+function imageParts(chunk: Segment[], images: Map<string, PreparedImage>): Part[] {
+  const blocks: Part[] = []
   const seen = new Set<string>()
   for (const s of chunk) {
     const key = imageKeyOf(s)
@@ -106,13 +103,13 @@ function imageBlocks(chunk: Segment[], images: Map<string, PreparedImage>): Anth
     const label = s.figure?.imageKey ? `${s.location ?? ''}的整頁畫面，含圖 ${ids.join('、')}：` : `圖 ${ids.join('、')}：`
     blocks.push({ type: 'text', text: label })
     const img = images.get(key)!
-    blocks.push({ type: 'image', source: { type: 'base64', media_type: img.mediaType, data: img.data } })
+    blocks.push({ type: 'image', mediaType: img.mediaType, data: img.data })
   }
   return blocks
 }
 
 export async function generateChunk(opts: {
-  apiKey: string
+  llm: ResolvedTask | null
   title: string
   chunk: Segment[]
   isFirst: boolean
@@ -122,54 +119,33 @@ export async function generateChunk(opts: {
   /** 這批用得到的圖（key 是 imageKey 或 src）；沒拿到圖的 [圖] 不送 */
   images: Map<string, PreparedImage>
   signal: AbortSignal
-}): Promise<LectureItem[]> {
-  const chunk = opts.chunk.filter((s) => !s.figure || opts.images.has(imageKeyOf(s) ?? ''))
-  if (!chunk.length) return []
-  if (FAKE_LLM) return fakeChunk(chunk, opts.style, opts.images)
-  const client = new Anthropic({ apiKey: opts.apiKey })
-  const parts = [`文件標題：${opts.title}`, STYLE_GUIDE[opts.style]]
-  if (opts.previous.length) {
-    parts.push(`前文（已經講過，只供參考，不要產生講稿）：\n${formatSegments(opts.previous)}`)
+}): Promise<{ items: LectureItem[]; imagesDropped: boolean }> {
+  let chunk = opts.chunk.filter((s) => !s.figure || opts.images.has(imageKeyOf(s) ?? ''))
+  if (!chunk.length) return { items: [], imagesDropped: false }
+  if (FAKE_LLM || !opts.llm) return { items: await fakeChunk(chunk, opts.style, opts.images), imagesDropped: false }
+  const buildText = (segs: Segment[]) => {
+    const parts = [`文件標題：${opts.title}`, STYLE_GUIDE[opts.style]]
+    if (opts.previous.length) parts.push(`前文（已經講過，只供參考，不要產生講稿）：\n${formatSegments(opts.previous)}`)
+    parts.push(
+      `${opts.isFirst ? '這是這堂課的第一部分。' : '這是這堂課中間的一部分，直接接著講。'}請為以下段落產生講稿：\n\n${formatSegments(segs)}`
+    )
+    return parts.join('\n\n')
   }
-  parts.push(
-    `${opts.isFirst ? '這是這堂課的第一部分。' : '這是這堂課中間的一部分，直接接著講。'}請為以下段落產生講稿：\n\n${formatSegments(chunk)}`
-  )
-
-  const stream = client.beta.messages.stream(
-    {
-      model: SCRIPT_MODEL,
-      max_tokens: 32000,
-      system: [{ type: 'text', text: SCRIPT_SYSTEM, cache_control: { type: 'ephemeral' } }],
-      messages: [{ role: 'user', content: [...imageBlocks(chunk, opts.images), { type: 'text', text: parts.join('\n\n') }] }],
-      output_config: { effort: 'medium', format: { type: 'json_schema', schema: LECTURE_SCHEMA } },
-      // 被安全分類器誤擋時，由伺服器自動改用合適的模型重跑
-      betas: ['server-side-fallback-2026-07-01'],
-      fallbacks: 'default'
-    },
-    { signal: opts.signal }
-  )
-  const msg = await stream.finalMessage()
-  if (msg.stop_reason === 'refusal') throw new Error('Claude 拒絕產生這一段的講稿')
-  if (msg.stop_reason === 'max_tokens') throw new Error('講稿太長被截斷（max_tokens）')
-  const text = msg.content
-    .filter((b) => b.type === 'text')
-    .map((b) => (b as { text: string }).text)
-    .join('')
-  const parsed = JSON.parse(text) as { items: LectureItem[] }
+  const { data, imagesDropped } = await runJson<{ items: LectureItem[] }>(opts.llm, {
+    system: SCRIPT_SYSTEM,
+    messages: [{ role: 'user', parts: [...imageParts(chunk, opts.images), { type: 'text', text: buildText(chunk) }] }],
+    schema: LECTURE_SCHEMA as unknown as Record<string, unknown>,
+    maxTokens: 32000,
+    effort: 'medium',
+    signal: opts.signal
+  })
+  // 模型不能看圖：圖都略過了，[圖] 的講稿不收
+  if (imagesDropped) chunk = chunk.filter((s) => !s.figure)
   const valid = new Set(chunk.map((s) => s.id))
-  return parsed.items
-    .filter((it) => valid.has(it.sourceId) && it.script.trim())
-    .map((it) => ({ ...it, script: fixCjkChars(it.script), extra: fixCjkChars(it.extra) }))
-}
-
-/** 把 SDK 的錯誤轉成給人看的中文 */
-export function friendlyError(e: unknown): string {
-  if (e instanceof Anthropic.AuthenticationError) return '金鑰無效，請到「設定」重新輸入'
-  if (e instanceof Anthropic.PermissionDeniedError) return '這把金鑰沒有權限使用這個模型'
-  if (e instanceof Anthropic.RateLimitError) return '呼叫太頻繁或額度用完，稍後再試'
-  if (e instanceof Anthropic.APIConnectionError) return '連不到 Claude，請檢查網路'
-  if (e instanceof Anthropic.APIError) return `Claude 回傳錯誤（${e.status ?? '?'}）：${e.message}`
-  return e instanceof Error ? e.message : String(e)
+  const items = (Array.isArray(data?.items) ? data.items : [])
+    .filter((it) => it && valid.has(it.sourceId) && typeof it.script === 'string' && it.script.trim())
+    .map((it) => ({ sourceId: it.sourceId, script: fixCjkChars(it.script), extra: fixCjkChars(it.extra ?? '') }))
+  return { items, imagesDropped }
 }
 
 const ASK_SYSTEM = `你是正在上課的老師，學生剛剛按暫停問了一個問題。根據目前講到的段落和前後文回答。
@@ -177,9 +153,8 @@ const ASK_SYSTEM = `你是正在上課的老師，學生剛剛按暫停問了一
 - 簡短：通常 2 到 5 句，最多 200 字。先直接回答，再補一句連回課文。
 - 原文沒提到的可以用一般知識回答，但要說清楚那是補充；不知道就說不確定。`
 
-export async function answerQuestion(apiKey: string, req: AskRequest): Promise<string> {
-  if (FAKE_LLM) return `這是測試模式的回答。你問的是：${req.question}。我們回到課文繼續。`
-  const client = new Anthropic({ apiKey })
+export async function answerQuestion(llm: ResolvedTask | null, req: AskRequest): Promise<string> {
+  if (FAKE_LLM || !llm) return `這是測試模式的回答。你問的是：${req.question}。我們回到課文繼續。`
   const ctx = [
     `文件標題：${req.title}`,
     req.before.length ? `前文：\n${formatSegments(req.before)}` : '',
@@ -189,27 +164,18 @@ export async function answerQuestion(apiKey: string, req: AskRequest): Promise<s
   ]
     .filter(Boolean)
     .join('\n\n')
-
-  const messages: Anthropic.MessageParam[] = [{ role: 'user', content: `上課內容：\n\n${ctx}` }]
-  messages.push({ role: 'assistant', content: '好，我知道現在講到哪裡了。' })
-  for (const h of req.history.slice(-4)) {
-    messages.push({ role: 'user', content: h.question }, { role: 'assistant', content: h.answer })
-  }
-  messages.push({ role: 'user', content: req.question })
-
-  const msg = await client.messages.create({
-    model: ASK_MODEL,
-    max_tokens: 2000,
-    system: ASK_SYSTEM,
-    messages,
-    output_config: { effort: 'low' }
-  })
-  if (msg.stop_reason === 'refusal') return '這個問題我沒辦法回答，我們繼續上課吧。'
-  return msg.content
-    .filter((b) => b.type === 'text')
-    .map((b) => (b as { text: string }).text)
-    .join('')
-    .trim()
+  const text = (t: string) => [{ type: 'text' as const, text: t }]
+  const messages = [
+    { role: 'user' as const, parts: text(`上課內容：\n\n${ctx}`) },
+    { role: 'assistant' as const, parts: text('好，我知道現在講到哪裡了。') },
+    ...req.history.slice(-4).flatMap((h) => [
+      { role: 'user' as const, parts: text(h.question) },
+      { role: 'assistant' as const, parts: text(h.answer) }
+    ]),
+    { role: 'user' as const, parts: text(req.question) }
+  ]
+  const answer = await runText(llm, { system: ASK_SYSTEM, messages, maxTokens: 2000, effort: 'low' })
+  return fixCjkChars(answer) || '這個問題我一時答不上來，我們先繼續上課。'
 }
 
 /**

@@ -13,7 +13,13 @@ const api: TeachMeApi = {
   },
   ask: (req) => ipcRenderer.invoke('ask', req),
   getKeyStatus: () => ipcRenderer.invoke('key:status'),
-  setApiKey: (key) => ipcRenderer.invoke('key:set', key),
+  llm: {
+    get: () => ipcRenderer.invoke('llm:get'),
+    set: (patch) => ipcRenderer.invoke('llm:set', patch),
+    setKey: (provider, key) => ipcRenderer.invoke('llm:setKey', provider, key),
+    test: (task) => ipcRenderer.invoke('llm:test', task),
+    models: (provider) => ipcRenderer.invoke('llm:models', provider)
+  },
   web: {
     open: (url) => ipcRenderer.invoke('web:open', url),
     close: () => ipcRenderer.invoke('web:close'),

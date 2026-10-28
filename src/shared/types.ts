@@ -79,6 +79,8 @@ export interface LectureProgress {
   /** 0–1 */
   progress: number
   error?: string
+  /** 不是錯誤、但要讓使用者知道的事，例如「這個模型不能看圖，圖片先略過」 */
+  notice?: string
 }
 
 export interface AskRequest {
@@ -91,9 +93,53 @@ export interface AskRequest {
 }
 
 export interface KeyStatus {
+  /** 講稿用的 AI 能不能用（有金鑰，或是不需要金鑰的本機服務） */
   hasKey: boolean
   /** fake：測試模式 TEACHME_FAKE_LLM=1，不呼叫 API */
   source: 'settings' | 'env' | 'fake' | 'none'
+}
+
+/** AI 來源 */
+export type ProviderId = 'anthropic' | 'openai' | 'gemini' | 'compat'
+export const PROVIDERS: { id: ProviderId; label: string }[] = [
+  { id: 'anthropic', label: 'Claude（Anthropic）' },
+  { id: 'openai', label: 'OpenAI' },
+  { id: 'gemini', label: 'Google Gemini' },
+  { id: 'compat', label: 'OpenAI 相容（Ollama、LM Studio、OpenRouter…）' }
+]
+
+/** 某個用途（講稿／提問）用哪個來源的哪個模型 */
+export interface LlmTask {
+  provider: ProviderId
+  model: string
+}
+
+export interface LlmSettingsView {
+  script: LlmTask
+  ask: LlmTask
+  /** OpenAI 相容服務的網址，例如 http://localhost:11434/v1 */
+  compatBaseUrl: string
+  /** 每家的金鑰從哪來（金鑰本身不會傳到畫面） */
+  keys: Record<ProviderId, 'settings' | 'env' | 'none'>
+  fake: boolean
+}
+
+export interface LlmSettingsPatch {
+  script?: LlmTask
+  ask?: LlmTask
+  compatBaseUrl?: string
+}
+
+export interface LlmTestResult {
+  ok: boolean
+  message: string
+}
+
+export interface ModelList {
+  models: string[]
+  /** true：從服務抓到的清單；false：內建的常用預設（可能過時） */
+  live: boolean
+  error?: string
 }
 
 export interface OpenedFile {
@@ -139,7 +185,13 @@ export interface TeachMeApi {
   onLectureProgress(cb: (p: LectureProgress) => void): () => void
   ask(req: AskRequest): Promise<string>
   getKeyStatus(): Promise<KeyStatus>
-  setApiKey(key: string): Promise<KeyStatus>
+  llm: {
+    get(): Promise<LlmSettingsView>
+    set(patch: LlmSettingsPatch): Promise<LlmSettingsView>
+    setKey(provider: ProviderId, key: string): Promise<LlmSettingsView>
+    test(task: 'script' | 'ask'): Promise<LlmTestResult>
+    models(provider: ProviderId): Promise<ModelList>
+  }
   web: {
     open(url: string): Promise<void>
     close(): Promise<void>
