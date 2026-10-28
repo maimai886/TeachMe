@@ -1,12 +1,32 @@
 // 主程序、preload、畫面共用的型別。
 
-/** 原文的一個段落。來源（PDF、之後的網頁）負責切段，講課引擎只看這個。 */
+/** 圖在頁面上的位置（比例 0–1，左上角為原點） */
+export interface FigureBox {
+  x0: number
+  y0: number
+  x1: number
+  y1: number
+}
+
+/** 圖片或圖表：送給 AI 看圖講解 */
+export interface SegmentFigure {
+  /** PDF：整頁的畫面（GenerateRequest.images 裡的 key），同一頁的圖共用 */
+  imageKey?: string
+  /** 網頁：圖片網址，主程序用網頁的 cookie 下載 */
+  src?: string
+  /** 圖在那張畫面上的位置（PDF 用來告訴 AI 是哪一張、也用來高亮） */
+  box?: FigureBox
+  alt?: string
+}
+
+/** 原文的一個段落（或一張圖）。來源（PDF、網頁）負責切段，講課引擎只看這個。 */
 export interface Segment {
-  /** 在同一份文件裡唯一，例如 PDF 的 `p3-2`（第 3 頁第 2 段） */
+  /** 在同一份文件裡唯一，例如 PDF 的 `p3-2`（第 3 頁第 2 段）、`p3-fig1`（第 3 頁第 1 張圖） */
   id: string
   text: string
   /** 給人和 AI 看的位置說明，例如「第 3 頁」 */
   location?: string
+  figure?: SegmentFigure
 }
 
 /** 講課語氣（換了就重新產生講稿） */
@@ -48,6 +68,8 @@ export interface GenerateRequest {
   segments: Segment[]
   fingerprint?: string
   style: LectureStyle
+  /** PDF 有圖的頁面畫成的 JPEG（base64，不含 data: 前綴），key 對應 SegmentFigure.imageKey */
+  images?: Record<string, string>
 }
 
 export interface LectureProgress {

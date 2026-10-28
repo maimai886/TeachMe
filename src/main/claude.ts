@@ -3,6 +3,7 @@ import Anthropic from '@anthropic-ai/sdk'
 import type { AskRequest, LectureItem, LectureStyle, Segment } from '@shared/types'
 import { fixCjkChars } from '@shared/text'
 import { FAKE_LLM } from './store'
+import type { PreparedImage } from './images'
 
 export const SCRIPT_MODEL = 'claude-sonnet-5-5'
 export const ASK_MODEL = 'claude-haiku-5-5'
@@ -21,7 +22,8 @@ const SCRIPT_SYSTEM = `你是一位很會上課的老師，要把一份文件「
 - 這是一整堂課中間的一部分時，不要每批都重新打招呼或總結，直接接著講。只有第一批可以用一兩句開場。
 - 像一堂連續的課，不是一段一段的摘要：每一筆的開頭要自然地接上一筆（承接上一個概念、提出問題、對比、舉例、轉折都可以），讓學生聽起來是一直講下去的。
 - 不要用固定句型開頭，尤其是「這一段」「這段在講」「這段說」「本段」「接下來我們看」「接下來」「首先」「文章提到」「作者說」。相鄰幾筆的第一句不要用同樣的字或句型開始。
-- 不要提到「段落」「這一段」「原文第幾段」這種結構字眼，直接講內容本身。`
+- 不要提到「段落」「這一段」「原文第幾段」這種結構字眼，直接講內容本身。
+- 標成 [圖] 的項目是圖片或圖表，訊息裡附了它的畫面（PDF 是整頁畫面，會告訴你圖在頁面上的位置）。請看圖，用口語解釋它在表達什麼：主角是什麼、重要的數字或趨勢、想說明的觀念，以及和前後文的關係。sourceId 用那個圖的 id。只是裝飾的圖（logo、背景照片、分隔圖案）或看不清楚的就略過。沒有附畫面的 [圖] 也略過。`
 
 /** 語氣說明放在使用者訊息裡（系統提示保持不變，才吃得到快取） */
 const STYLE_GUIDE: Record<LectureStyle, string> = {
@@ -52,25 +54,62 @@ const LECTURE_SCHEMA = {
   additionalProperties: false
 } as const
 
+/** 一張圖大約佔多少「字」的份量（Claude 看一張 1568 px 的圖約 1,500 token） */
+const FIGURE_WEIGHT = 1500
+const MAX_FIGURES_PER_CHUNK = 6
+
 export function chunkSegments(segments: Segment[]): Segment[][] {
   const chunks: Segment[][] = []
   let cur: Segment[] = []
   let size = 0
+  let figs = 0
   for (const s of segments) {
-    if (cur.length && size + s.text.length > CHUNK_CHARS) {
+    const w = s.figure ? FIGURE_WEIGHT : s.text.length
+    if (cur.length && (size + w > CHUNK_CHARS || (s.figure && figs >= MAX_FIGURES_PER_CHUNK))) {
       chunks.push(cur)
       cur = []
       size = 0
+      figs = 0
     }
     cur.push(s)
-    size += s.text.length
+    size += w
+    if (s.figure) figs++
   }
   if (cur.length) chunks.push(cur)
   return chunks
 }
 
-const formatSegments = (segs: Segment[]) =>
-  segs.map((s) => `[${s.id}]${s.location ? `（${s.location}）` : ''}\n${s.text}`).join('\n\n')
+const pct = (n: number) => `${Math.round(n * 100)}%`
+
+function formatSegment(s: Segment): string {
+  const head = `[${s.id}]${s.location ? `（${s.location}）` : ''}`
+  if (!s.figure) return `${head}\n${s.text}`
+  const where = s.figure.box
+    ? `位置：頁面由上往下 ${pct(s.figure.box.y0)}–${pct(s.figure.box.y1)}、由左往右 ${pct(s.figure.box.x0)}–${pct(s.figure.box.x1)}`
+    : ''
+  return `${head} [圖] ${s.figure.alt ? `${s.figure.alt}　` : ''}${where}`.trim()
+}
+
+const formatSegments = (segs: Segment[]) => segs.map(formatSegment).join('\n\n')
+
+const imageKeyOf = (s: Segment) => s.figure?.imageKey ?? s.figure?.src
+
+/** 把這批的圖排在文字前面（每張圖前面一行說明它是哪個 [圖]） */
+function imageBlocks(chunk: Segment[], images: Map<string, PreparedImage>): Anthropic.ContentBlockParam[] {
+  const blocks: Anthropic.ContentBlockParam[] = []
+  const seen = new Set<string>()
+  for (const s of chunk) {
+    const key = imageKeyOf(s)
+    if (!key || seen.has(key) || !images.has(key)) continue
+    seen.add(key)
+    const ids = chunk.filter((o) => imageKeyOf(o) === key).map((o) => o.id)
+    const label = s.figure?.imageKey ? `${s.location ?? ''}的整頁畫面，含圖 ${ids.join('、')}：` : `圖 ${ids.join('、')}：`
+    blocks.push({ type: 'text', text: label })
+    const img = images.get(key)!
+    blocks.push({ type: 'image', source: { type: 'base64', media_type: img.mediaType, data: img.data } })
+  }
+  return blocks
+}
 
 export async function generateChunk(opts: {
   apiKey: string
@@ -80,16 +119,20 @@ export async function generateChunk(opts: {
   /** 上一批的最後幾段原文，只當前文參考，不要講 */
   previous: Segment[]
   style: LectureStyle
+  /** 這批用得到的圖（key 是 imageKey 或 src）；沒拿到圖的 [圖] 不送 */
+  images: Map<string, PreparedImage>
   signal: AbortSignal
 }): Promise<LectureItem[]> {
-  if (FAKE_LLM) return fakeChunk(opts.chunk, opts.style)
+  const chunk = opts.chunk.filter((s) => !s.figure || opts.images.has(imageKeyOf(s) ?? ''))
+  if (!chunk.length) return []
+  if (FAKE_LLM) return fakeChunk(chunk, opts.style, opts.images)
   const client = new Anthropic({ apiKey: opts.apiKey })
   const parts = [`文件標題：${opts.title}`, STYLE_GUIDE[opts.style]]
   if (opts.previous.length) {
     parts.push(`前文（已經講過，只供參考，不要產生講稿）：\n${formatSegments(opts.previous)}`)
   }
   parts.push(
-    `${opts.isFirst ? '這是這堂課的第一部分。' : '這是這堂課中間的一部分，直接接著講。'}請為以下段落產生講稿：\n\n${formatSegments(opts.chunk)}`
+    `${opts.isFirst ? '這是這堂課的第一部分。' : '這是這堂課中間的一部分，直接接著講。'}請為以下段落產生講稿：\n\n${formatSegments(chunk)}`
   )
 
   const stream = client.beta.messages.stream(
@@ -97,7 +140,7 @@ export async function generateChunk(opts: {
       model: SCRIPT_MODEL,
       max_tokens: 32000,
       system: [{ type: 'text', text: SCRIPT_SYSTEM, cache_control: { type: 'ephemeral' } }],
-      messages: [{ role: 'user', content: parts.join('\n\n') }],
+      messages: [{ role: 'user', content: [...imageBlocks(chunk, opts.images), { type: 'text', text: parts.join('\n\n') }] }],
       output_config: { effort: 'medium', format: { type: 'json_schema', schema: LECTURE_SCHEMA } },
       // 被安全分類器誤擋時，由伺服器自動改用合適的模型重跑
       betas: ['server-side-fallback-2026-07-01'],
@@ -113,7 +156,7 @@ export async function generateChunk(opts: {
     .map((b) => (b as { text: string }).text)
     .join('')
   const parsed = JSON.parse(text) as { items: LectureItem[] }
-  const valid = new Set(opts.chunk.map((s) => s.id))
+  const valid = new Set(chunk.map((s) => s.id))
   return parsed.items
     .filter((it) => valid.has(it.sourceId) && it.script.trim())
     .map((it) => ({ ...it, script: fixCjkChars(it.script), extra: fixCjkChars(it.extra) }))
@@ -175,11 +218,27 @@ export async function answerQuestion(apiKey: string, req: AskRequest): Promise<s
  */
 const FAKE_OPENERS = ['', '你看，', '重點在這裡：', '再往下，', '', '有意思的是，', '講白一點，', '順著這個想法，', '', '換個角度，']
 let fakeCount = 0
-async function fakeChunk(chunk: Segment[], style: LectureStyle): Promise<LectureItem[]> {
+async function fakeChunk(
+  chunk: Segment[],
+  style: LectureStyle,
+  images: Map<string, PreparedImage>
+): Promise<LectureItem[]> {
   await new Promise((r) => setTimeout(r, 400))
   const len = { casual: 60, standard: 80, concise: 30, deep: 160 }[style]
   return chunk.map((s, i) => {
     const n = fakeCount++
+    if (s.figure) {
+      // 測試模式看不到圖，但把真的會送出去的圖片尺寸說出來，用來確認圖片有準備好
+      const img = images.get(imageKeyOf(s) ?? '')!
+      const kb = Math.round((img.data.length * 3) / 4 / 1024)
+      return {
+        sourceId: s.id,
+        script: `這裡有一張圖，正式上課時老師會看著它講解。測試模式收到的圖片${
+          img.width ? `是 ${img.width} 乘 ${img.height}` : `格式是 ${img.mediaType.slice(6)}`
+        }，大約 ${kb} KB。`,
+        extra: ''
+      }
+    }
     const body = firstSentences(s.text, len)
     const opener = style === 'casual' ? ['嘿，', '你想想，', '說真的，', ''][n % 4] : FAKE_OPENERS[n % FAKE_OPENERS.length]
     return {

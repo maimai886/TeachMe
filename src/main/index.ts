@@ -5,6 +5,7 @@ import type { AskRequest, GenerateRequest, Lecture, LectureProgress, LectureStyl
 import { answerQuestion, chunkSegments, friendlyError, generateChunk, SCRIPT_MODEL } from './claude'
 import { FAKE_LLM, FAKE_MODEL, loadLecture, resolveApiKey, saveLecture, setSettingsKey } from './store'
 import { WebHost } from './web'
+import { MAX_IMAGES_PER_DOC, prepareImages, type PreparedImage } from './images'
 
 /** 快取變體：換語氣就是另一份講稿 */
 const variantOf = (style: LectureStyle) => style
@@ -78,10 +79,13 @@ async function generate(req: GenerateRequest): Promise<void> {
   const total = req.segments.length || 1
   const order = new Map(req.segments.map((s, i) => [s.id, i]))
 
+  const imageCache = new Map<string, PreparedImage | null>()
+  const budget = { left: MAX_IMAGES_PER_DOC }
   try {
     for (const chunk of chunks) {
       if (ctrl.signal.aborted) return
       const firstIdx = order.get(chunk[0].id) ?? 0
+      const images = await prepareImages(chunk, req.images, imageCache, budget)
       const items = await generateChunk({
         apiKey: key,
         title: req.title,
@@ -89,6 +93,7 @@ async function generate(req: GenerateRequest): Promise<void> {
         isFirst: lecture.items.length === 0 && firstIdx === 0,
         previous: req.segments.slice(Math.max(0, firstIdx - 2), firstIdx),
         style: req.style,
+        images,
         signal: ctrl.signal
       })
       lecture.items.push(...items)

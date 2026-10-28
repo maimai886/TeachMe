@@ -223,13 +223,19 @@ export default function App() {
     if (!lec.complete) {
       setLecture((l) => ({ ...l, generating: true, error: null }))
       p.setItems(lec.items, true)
-      void window.teachme.generateLecture({
-        docKey: src.docKey,
-        title: src.title,
-        segments: src.segments,
-        fingerprint: src.fingerprint,
-        style: prefsRef.current.style
-      })
+      // 有圖的頁面先畫成圖片一起送（只有 PDF 需要；網頁的圖由主程序下載）
+      void (src.loadImages?.() ?? Promise.resolve(undefined))
+        .catch(() => undefined)
+        .then((images) =>
+          window.teachme.generateLecture({
+            docKey: src.docKey,
+            title: src.title,
+            segments: src.segments,
+            fingerprint: src.fingerprint,
+            style: prefsRef.current.style,
+            images
+          })
+        )
     }
     p.start()
   }

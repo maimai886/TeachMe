@@ -3,7 +3,7 @@ import type { Segment } from '@shared/types'
 import { fixCjkChars } from '@shared/text'
 
 /** 切段規則改了就加一，舊快取會自動作廢（docKey 會變） */
-export const SEGMENTER_VERSION = 2
+export const SEGMENTER_VERSION = 3
 
 export interface PdfTextItem {
   str: string
@@ -35,9 +35,12 @@ function joinText(a: string, b: string): string {
 
 /**
  * @param items 這一頁有 str 的文字項目（順序要和 pdf.js TextLayer 的 textDivs 一致）
- * @returns segments 以及每個項目屬於哪一段（-1 表示不屬於任何段落）
+ * @returns segments、每個項目屬於哪一段（-1 表示不屬於任何段落）、每段第一行的 y（PDF 座標，往上增加）和最左邊的 x
  */
-export function segmentPage(items: PdfTextItem[], page: number): { segments: Segment[]; itemSeg: number[] } {
+export function segmentPage(
+  items: PdfTextItem[],
+  page: number
+): { segments: Segment[]; itemSeg: number[]; tops: number[]; lefts: number[] } {
   const lines: Line[] = []
   let cur: Line | null = null
   items.forEach((it, i) => {
@@ -62,8 +65,8 @@ export function segmentPage(items: PdfTextItem[], page: number): { segments: Seg
     if (it.hasEOL) cur!.eol = true
   })
 
-  const paras: { items: number[]; text: string }[] = []
-  let para: { items: number[]; text: string } | null = null
+  const paras: { items: number[]; text: string; y: number }[] = []
+  let para: { items: number[]; text: string; y: number } | null = null
   let prev: Line | null = null
   for (const line of lines) {
     let start = !para || !prev
@@ -77,7 +80,7 @@ export function segmentPage(items: PdfTextItem[], page: number): { segments: Seg
         para.text.length > MAX_PARA_CHARS
     }
     if (start) {
-      para = { items: [], text: '' }
+      para = { items: [], text: '', y: line.y }
       paras.push(para)
     }
     para!.items.push(...line.items)
@@ -86,13 +89,17 @@ export function segmentPage(items: PdfTextItem[], page: number): { segments: Seg
   }
 
   const segments: Segment[] = []
+  const tops: number[] = []
+  const lefts: number[] = []
   const itemSeg = new Array<number>(items.length).fill(-1)
   for (const p of paras) {
     const text = fixCjkChars(p.text.replace(/\s+/g, ' ').trim())
     if (!text || /^\d{1,4}$/.test(text)) continue // 空段、單獨的頁碼
     const idx = segments.length
     segments.push({ id: `p${page}-${idx + 1}`, text, location: `第 ${page} 頁` })
+    tops.push(p.y)
+    lefts.push(Math.min(...p.items.map((i) => items[i].transform[4])))
     for (const i of p.items) itemSeg[i] = idx
   }
-  return { segments, itemSeg }
+  return { segments, itemSeg, tops, lefts }
 }

@@ -84,6 +84,35 @@ function findElement(els: Element[], texts: string[], key: string, cursor: numbe
   return -1
 }
 
+const MAX_WEB_FIGURES = 20
+
+/** 正文裡夠大、看得到的圖片（略過圖示和小圖） */
+function findImages(articleHtml: string | null, fallback: boolean): HTMLImageElement[] {
+  const inArticle = new Set<string>()
+  if (articleHtml) {
+    const doc = new DOMParser().parseFromString(articleHtml, 'text/html')
+    for (const img of doc.querySelectorAll('img')) {
+      for (const v of [img.getAttribute('src'), img.getAttribute('data-src'), img.getAttribute('srcset')?.split(/\s+/)[0]]) {
+        if (v) inArticle.add(new URL(v, location.href).href.split('?')[0])
+      }
+    }
+  }
+  const out: HTMLImageElement[] = []
+  for (const img of document.querySelectorAll('img')) {
+    const src = img.currentSrc || img.src
+    if (!src || src.startsWith('data:') || !visible(img)) continue
+    const r = img.getBoundingClientRect()
+    if (r.width < 160 || r.height < 100 || img.naturalWidth < 160 || img.naturalHeight < 100) continue
+    if (/\.svg(\?|$)/i.test(src) || /logo|icon|avatar|sprite|emoji/i.test(src)) continue
+    const keys = [src, img.src, img.getAttribute('data-src') ?? ''].map((v) => v && new URL(v, location.href).href.split('?')[0])
+    if (!fallback && !keys.some((k) => k && inArticle.has(k))) continue
+    if (fallback && img.closest('nav, header, footer, aside')) continue
+    out.push(img)
+    if (out.length >= MAX_WEB_FIGURES) break
+  }
+  return out
+}
+
 function extract(): WebExtract {
   const clone = document.cloneNode(true) as Document
   const article = new Readability(clone, { charThreshold: 300 }).parse()
@@ -123,12 +152,24 @@ function extract(): WebExtract {
     cursor = i + 1
   }
 
+  // 正文裡的圖：Readability 留下來的 <img> 才算（廣告、頭像、圖示不算），依文件順序插進段落之間
+  const figs = findImages(article?.content ?? null, fallback)
+  const all: { el: Element; text: string; img?: HTMLImageElement }[] = [...segs]
+  for (const img of figs) {
+    const at = all.findIndex((s) => !!(img.compareDocumentPosition(s.el) & Node.DOCUMENT_POSITION_FOLLOWING))
+    const caption = tidy(img.closest('figure')?.querySelector('figcaption')?.textContent ?? '')
+    all.splice(at < 0 ? all.length : at, 0, { el: img, text: caption || tidy(img.alt) || '（圖片）', img })
+  }
+
   mapped = new Map()
-  const segments: Segment[] = segs.map((s, idx) => {
-    const id = `w-${idx + 1}`
+  let n = 0
+  let f = 0
+  const segments: Segment[] = all.map((s) => {
+    const id = s.img ? `w-fig${++f}` : `w-${++n}`
     s.el.setAttribute(SEG_ATTR, id)
-    mapped.set(id, { el: s.el, key: norm(s.el.textContent ?? '') })
-    return { id, text: fixCjkChars(s.text) }
+    mapped.set(id, { el: s.el, key: s.img ? '' : norm(s.el.textContent ?? '') })
+    if (!s.img) return { id, text: fixCjkChars(s.text) }
+    return { id, text: fixCjkChars(s.text), figure: { src: s.img.currentSrc || s.img.src, alt: s.text !== '（圖片）' ? `圖片說明：${s.text}` : undefined } }
   })
   return { title: tidy(article?.title || document.title), segments, fallback }
 }
@@ -138,7 +179,7 @@ function ensureStyle(): void {
   const style = document.createElement('style')
   style.id = STYLE_ID
   // 只用背景色和 box-shadow：都不佔空間，不會推動排版
-  style.textContent = `[${HL_ATTR}]{background-color:rgba(255,212,0,.36)!important;box-shadow:0 0 0 .3em rgba(255,212,0,.36)!important;border-radius:3px!important;transition:background-color .25s,box-shadow .25s!important}`
+  style.textContent = `[${HL_ATTR}]{background-color:rgba(255,212,0,.36)!important;box-shadow:0 0 0 .3em rgba(255,212,0,.36)!important;border-radius:3px!important;transition:background-color .25s,box-shadow .25s!important}img[${HL_ATTR}]{outline:4px solid rgba(255,190,0,.9)!important;outline-offset:3px!important}`
   ;(document.head ?? document.documentElement).append(style)
 }
 
@@ -149,6 +190,7 @@ function resolve(id: string): Element | null {
   if (m.el.isConnected) return m.el
   const tagged = document.querySelector(`[${SEG_ATTR}="${id}"]`)
   if (tagged) return (m.el = tagged)
+  if (!m.key) return null
   const { els, texts } = collectElements()
   const i = findElement(els, texts, m.key, 0)
   if (i < 0) return null

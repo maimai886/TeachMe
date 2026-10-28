@@ -6,7 +6,7 @@ import type { ViewBounds, WebExtract, WebState } from '@shared/types'
 import { pageKey } from '@shared/url'
 
 /** 登入後的 cookie 存在這個分區，下次開 App 還在 */
-const PARTITION = 'persist:teachme-web'
+export const PARTITION = 'persist:teachme-web'
 const EXTRACT_TIMEOUT_MS = 25000
 
 export function normalizeUrl(input: string): string {

@@ -3,9 +3,13 @@ import * as pdfjs from 'pdfjs-dist'
 import type { PDFDocumentLoadingTask, PDFPageProxy, PageViewport } from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import 'pdfjs-dist/web/pdf_viewer.css'
-import type { Segment } from '@shared/types'
+import type { FigureBox, Segment } from '@shared/types'
 import type { LessonSource } from './types'
 import { segmentPage, SEGMENTER_VERSION, type PdfTextItem } from './pdfSegments'
+import { findFigures } from './pdfFigures'
+
+/** 送給 AI 看的圖：長邊不超過 1568 px（Claude 建議的上限，超過只會多花錢） */
+const IMAGE_LONG_EDGE = 1568
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
 
@@ -40,6 +44,8 @@ export class PdfSource implements LessonSource {
   private pendingScroll = false
   private observer: IntersectionObserver
   private box: HTMLDivElement | null = null
+  /** 圖的 id → 在哪一頁、哪個位置 */
+  private figBoxes = new Map<string, { page: number; box: FigureBox }>()
   private resizeObs: ResizeObserver
   private resizeTimer = 0
   private lastWidth = 0
@@ -128,8 +134,42 @@ export class PdfSource implements LessonSource {
       const base = page.getViewport({ scale: 1 })
       const textContent = await page.getTextContent()
       const items = textContent.items.filter((it): it is typeof it & PdfTextItem => 'str' in it)
-      const { segments: segs, itemSeg } = segmentPage(items, num)
-      segments.push(...segs)
+      const { segments: allSegs, itemSeg, tops, lefts } = segmentPage(items, num)
+      // 圖片和圖表也當成段落，依位置插在文字段落之間（找圖失敗不影響文字）
+      const figs = await findFigures(page).catch(() => [] as FigureBox[])
+      const topOf = (i: number) => 1 - (tops[i] - base.viewBox[1]) / base.height
+      const leftOf = (i: number) => (lefts[i] - base.viewBox[0]) / base.width
+      // 畫在圖裡面的字（圖表的標籤、數字）算圖的一部分：不另外講，當成圖的說明一起給 AI
+      const inside = (i: number, b: FigureBox) => {
+        const t = topOf(i)
+        const l = leftOf(i)
+        return t >= b.y0 - 0.005 && t <= b.y1 + 0.005 && l >= b.x0 - 0.005 && l <= b.x1
+      }
+      const figText = figs.map(() => [] as string[])
+      const keep: number[] = []
+      allSegs.forEach((sg, i) => {
+        const f = figs.findIndex((b) => inside(i, b))
+        if (f >= 0) figText[f].push(sg.text)
+        else keep.push(i)
+      })
+      const segs = keep.map((i) => allSegs[i])
+      const keptIdx = new Map(keep.map((orig, k) => [orig, k]))
+      const itemSegKept = itemSeg.map((i) => (i >= 0 && keptIdx.has(i) ? keptIdx.get(i)! : -1))
+      const ordered: (Segment & { _top?: number })[] = keep.map((i) => ({ ...allSegs[i], _top: topOf(i) }))
+      figs.forEach((box, k) => {
+        const label = figText[k].join(' ').slice(0, 300)
+        const fig: Segment & { _top?: number } = {
+          id: `p${num}-fig${k + 1}`,
+          text: `（第 ${num} 頁的第 ${k + 1} 張圖）`,
+          location: `第 ${num} 頁`,
+          figure: { imageKey: `page-${num}`, box, alt: label ? `圖裡的文字：${label}` : undefined },
+          _top: box.y0
+        }
+        const at = ordered.findIndex((sg) => (sg._top ?? 0) > box.y0)
+        ordered.splice(at < 0 ? ordered.length : at, 0, fig)
+        src.figBoxes.set(fig.id, { page: num, box })
+      })
+      segments.push(...ordered.map(({ _top, ...sg }: Segment & { _top?: number }) => sg))
 
       const el = document.createElement('div')
       el.className = 'pdf-page'
@@ -144,13 +184,14 @@ export class PdfSource implements LessonSource {
         baseWidth: base.width,
         items,
         textContent,
-        itemSegId: itemSeg.map((i) => (i >= 0 ? segs[i].id : null)),
+        itemSegId: itemSegKept.map((i) => (i >= 0 ? segs[i].id : null)),
         rendered: false,
         rendering: false
       }
       src.sizePage(state, src.fitScale(base.width))
       src.pages.push(state)
       for (const s of segs) src.segPage.set(s.id, state)
+      for (const id of src.figBoxes.keys()) if (src.figBoxes.get(id)!.page === num) src.segPage.set(id, state)
       src.observer.observe(el)
     }
     return src
@@ -202,6 +243,9 @@ export class PdfSource implements LessonSource {
       void this.renderPage(p)
       return
     }
+    const fig = this.figBoxes.get(id)
+    if (fig) return this.drawBox(p, fig.box.x0 * p.el.clientWidth, fig.box.y0 * p.el.clientHeight,
+      (fig.box.x1 - fig.box.x0) * p.el.clientWidth, (fig.box.y1 - fig.box.y0) * p.el.clientHeight)
     const spans = [...p.el.querySelectorAll<HTMLElement>(`[data-seg="${CSS.escape(id)}"]`)]
     if (!spans.length) return
     const pageRect = p.el.getBoundingClientRect()
@@ -216,19 +260,45 @@ export class PdfSource implements LessonSource {
       bottom = Math.max(bottom, r.bottom)
     }
     if (top === Infinity) return
+    this.drawBox(p, left - pageRect.left, top - pageRect.top, right - left, bottom - top)
+  }
+
+  /** 在頁面上畫高亮框（頁面座標，px），需要時捲到畫面中間 */
+  private drawBox(p: PageState, x: number, y: number, w: number, h: number): void {
     const box = document.createElement('div')
     box.className = 'tm-hlbox'
     const pad = 6
-    box.style.left = `${left - pageRect.left - pad}px`
-    box.style.top = `${top - pageRect.top - pad}px`
-    box.style.width = `${right - left + pad * 2}px`
-    box.style.height = `${bottom - top + pad * 2}px`
+    box.style.left = `${x - pad}px`
+    box.style.top = `${y - pad}px`
+    box.style.width = `${w + pad * 2}px`
+    box.style.height = `${h + pad * 2}px`
     p.el.append(box)
     this.box = box
     if (this.pendingScroll) {
       this.pendingScroll = false
       box.scrollIntoView({ block: 'center', behavior: 'smooth' })
     }
+  }
+
+  /** 有圖的頁面各畫一張 JPEG 給 AI 看（只畫有圖的頁，省錢） */
+  async loadImages(): Promise<Record<string, string>> {
+    const out: Record<string, string> = {}
+    const pages = new Set([...this.figBoxes.values()].map((f) => f.page))
+    for (const num of pages) {
+      const p = this.pages[num - 1]
+      const base = p.page.getViewport({ scale: 1 })
+      const scale = Math.min(2, IMAGE_LONG_EDGE / Math.max(base.width, base.height))
+      const vp = p.page.getViewport({ scale })
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.floor(vp.width)
+      canvas.height = Math.floor(vp.height)
+      const ctx = canvas.getContext('2d')!
+      ctx.fillStyle = '#fff'
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+      await p.page.render({ canvas, viewport: vp }).promise
+      out[`page-${num}`] = canvas.toDataURL('image/jpeg', 0.85).split(',')[1]
+    }
+    return out
   }
 
   private handleClick = (e: MouseEvent): void => {

@@ -14,6 +14,8 @@ export interface LessonSource {
   readonly segments: Segment[]
   /** 段落指紋：key 不含內容的來源（網頁）用來判斷快取還能不能用 */
   readonly fingerprint?: string
+  /** 有圖的話：圖片 key → JPEG base64（長邊 1568 px 以內）。網頁的圖由主程序自己下載，不用這個 */
+  loadImages?(): Promise<Record<string, string>>
   /** 把 sourceId 那段亮起來並捲到畫面中間；null 清掉高亮 */
   highlight(sourceId: string | null): void
   /** 使用者點了原文某段時呼叫（用來跳到那一段講稿） */
