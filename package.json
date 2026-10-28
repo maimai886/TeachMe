@@ -14,6 +14,7 @@
     "ext:dev": "wxt",
     "ext:build": "node scripts/copy-pdfjs-assets.mjs extension/public/pdfjs && wxt build",
     "ext:typecheck": "wxt prepare && tsc --noEmit -p tsconfig.ext.json",
+    "check:tts": "node scripts/check-tts.mts",
     "postinstall": "wxt prepare"
   },
   "dependencies": {

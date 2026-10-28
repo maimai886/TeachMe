@@ -2,7 +2,7 @@
 // 暫停／繼續（從目前這一小句的開頭接著唸）、上一段／下一段、點原文跳過去、插話提問。
 import type { HighlightCmd } from '../messages'
 import type { AskRequest, LectureItem, Segment } from '../shared/types'
-import { utterancesOf, type Range } from '../shared/sentences'
+import { forTts, ttsMismatch, utterancesOf, type Range } from '../shared/sentences'
 import { scriptOf, toTraditional } from '../shared/chinese'
 import type { HighlightUnit, PlaybackPrefs } from './prefs'
 import { Speaker, type Voice } from './speech'
@@ -188,9 +188,16 @@ export class LessonPlayer {
   /** 這段文字用哪個聲音、唸什麼字（簡繁處理） */
   private voiceFor(text: string): { voice: Voice | null; say: string } {
     const s = scriptOf(text)
-    if (this.prefs?.scriptMode === 's2t') return { voice: this.voices.tw, say: s === 'hans' ? toTraditional(text) : text }
-    if (s === 'hans') return { voice: this.voices.cn ?? this.voices.tw, say: text }
-    return { voice: this.voices.tw ?? this.voices.cn, say: text }
+    const s2t = this.prefs?.scriptMode === 's2t'
+    const voice = s2t ? this.voices.tw : s === 'hans' ? (this.voices.cn ?? this.voices.tw) : (this.voices.tw ?? this.voices.cn)
+    const say = forTts(s2t && s === 'hans' ? toTraditional(text) : text)
+    // 送進語音的字必須就是原文（只允許一對一替換），不然會漏唸、高亮也會跑掉
+    const bad = ttsMismatch(text, say, s2t)
+    if (bad >= 0) {
+      console.warn('[TeachMe] 送進語音的字和原文不同，改送原文', { at: bad, source: text, said: say })
+      return { voice, say: text }
+    }
+    return { voice, say }
   }
 
   private async run(id: number): Promise<void> {
