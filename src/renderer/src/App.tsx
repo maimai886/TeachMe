@@ -320,6 +320,16 @@ export default function App() {
           </div>
         )}
         {lecture.complete && !lecture.generating && source && <span className="badge">講稿已存在本機</span>}
+        {keyStatus?.source === 'fake' && (
+          <span className="mode-chip test" title="TEACHME_FAKE_LLM=1：不呼叫 AI，講稿和回答都是假資料">
+            測試模式・假講稿
+          </span>
+        )}
+        {keyStatus && !keyStatus.hasKey && (
+          <span className="mode-chip warn" title="到「設定」填 API 金鑰才能產生講稿">
+            尚未設定金鑰
+          </span>
+        )}
         <button onClick={() => setShowSettings(true)} className={keyStatus?.hasKey ? '' : 'warn'}>
           設定{keyStatus?.hasKey ? '' : '（缺金鑰）'}
         </button>

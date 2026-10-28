@@ -98,3 +98,6 @@ input, select {
 .modal .row { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
 .modal .row input[type='password'], .modal .row select { flex: 1; }
 .modal .row.end { justify-content: flex-end; margin-top: 16px; }
+.mode-chip { font-size: 12px; padding: 3px 8px; border-radius: 999px; white-space: nowrap; font-weight: 600; }
+.mode-chip.test { background: #7c3aed; color: #fff; }
+.mode-chip.warn { background: #fef3c7; color: #92400e; }

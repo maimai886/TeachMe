@@ -18,7 +18,10 @@ const SCRIPT_SYSTEM = `你是一位很會上課的老師，要把一份文件「
 - 頁碼、頁首頁尾、重複的標題、目錄、參考文獻清單這類雜訊直接略過，不要產生講稿。很短的標題可以和下一段一起講（用下一段的 id）。
 - script 是要唸出來的話：不要 Markdown、不要條列符號、不要表情符號、不要網址；數字和符號寫成好唸的樣子。一般段落 2 到 5 句，重要或難的段落可以多講。
 - extra 是補充知識：原文沒寫、但有助理解的背景、延伸、常見誤解或實際例子，1 到 3 句；沒有值得補充的就給空字串，不要硬湊。
-- 這是一整堂課中間的一部分時，不要每批都重新打招呼或總結，直接接著講。只有第一批可以用一兩句開場。`
+- 這是一整堂課中間的一部分時，不要每批都重新打招呼或總結，直接接著講。只有第一批可以用一兩句開場。
+- 像一堂連續的課，不是一段一段的摘要：每一筆的開頭要自然地接上一筆（承接上一個概念、提出問題、對比、舉例、轉折都可以），讓學生聽起來是一直講下去的。
+- 不要用固定句型開頭，尤其是「這一段」「這段在講」「這段說」「本段」「接下來我們看」「接下來」「首先」「文章提到」「作者說」。相鄰幾筆的第一句不要用同樣的字或句型開始。
+- 不要提到「段落」「這一段」「原文第幾段」這種結構字眼，直接講內容本身。`
 
 const LECTURE_SCHEMA = {
   type: 'object',
@@ -157,14 +160,23 @@ export async function answerQuestion(apiKey: string, req: AskRequest): Promise<s
     .trim()
 }
 
-/** 測試模式的假講稿：每段一筆，唸段落的前一兩句（完整的句子，不從中間切斷）；每三段附一句補充 */
+/**
+ * 測試模式的假講稿：唸段落的前一兩句（完整的句子），開頭換著用不同的接話，聽起來像一堂連續的課。
+ * 畫面上會標示「測試模式」，不會被誤以為是 AI 講的。
+ */
+const FAKE_OPENERS = ['', '你看，', '重點在這裡：', '再往下，', '', '有意思的是，', '講白一點，', '順著這個想法，', '', '換個角度，']
+let fakeCount = 0
 async function fakeChunk(chunk: Segment[]): Promise<LectureItem[]> {
   await new Promise((r) => setTimeout(r, 400))
-  return chunk.map((s, i) => ({
-    sourceId: s.id,
-    script: firstSentences(s.text, 80),
-    extra: i % 3 === 2 ? '這是測試模式的補充說明。' : ''
-  }))
+  return chunk.map((s, i) => {
+    const n = fakeCount++
+    const body = firstSentences(s.text, 80)
+    return {
+      sourceId: s.id,
+      script: n === 0 ? `好，我們開始。${body}` : FAKE_OPENERS[n % FAKE_OPENERS.length] + body,
+      extra: i % 3 === 2 ? '（測試模式）這裡會放 AI 補充的背景知識。' : ''
+    }
+  })
 }
 
 /** 取開頭幾個完整的句子，總長盡量不超過 max（第一句太長就整句保留） */
