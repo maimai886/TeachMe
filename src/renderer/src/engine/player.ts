@@ -201,6 +201,11 @@ export class LessonPlayer {
     this.moveTo(this.unit > 0 ? this.state.index : this.state.index - 1)
   }
 
+  /** 跳到第 index 段講稿（進度條） */
+  seek(index: number): void {
+    if (index !== this.state.index) this.moveTo(index)
+  }
+
   jumpTo(sourceId: string): void {
     const i = this.items.findIndex((it) => it.sourceId === sourceId)
     if (i >= 0) this.moveTo(i)

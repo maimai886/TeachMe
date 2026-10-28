@@ -1,11 +1,16 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { KeyStatus, LectureItem, WebState } from '@shared/types'
-import { LessonPlayer, type PlayerState, type Range } from './engine/player'
+import { LessonPlayer, type PlayerState } from './engine/player'
 import { PdfSource } from './sources/pdfSource'
 import { WebSource } from './sources/webSource'
 import type { LessonSource } from './sources/types'
 import { Settings, loadVoicePrefs } from './components/Settings'
 import { Speaker } from './engine/speech'
+import { StartScreen } from './components/StartScreen'
+import { PlayerBar } from './components/PlayerBar'
+import { LessonPanel } from './components/LessonPanel'
+import { AskBox } from './components/AskBox'
+import { IconFile, IconGlobe, IconPlus, IconRefresh, IconSettings } from './components/Icons'
 
 interface LectureView {
   items: LectureItem[]
@@ -28,34 +33,11 @@ const IDLE_STATE: PlayerState = {
 }
 const noopSubscribe = () => () => {}
 
-/** 把一段文字切成：已唸、正在唸的句子（其中正在唸的字另外標）、還沒唸 */
-function Highlighted({ text, sentence, word }: { text: string; sentence: Range | null; word: Range | null }) {
-  if (!sentence) return <>{text}</>
-  const w = word && word.start >= sentence.start && word.end <= sentence.end ? word : null
-  return (
-    <>
-      <span className="spoken">{text.slice(0, sentence.start)}</span>
-      <span className="sentence">
-        {w ? (
-          <>
-            <span className="spoken">{text.slice(sentence.start, w.start)}</span>
-            <span className="word">{text.slice(w.start, w.end)}</span>
-            {text.slice(w.end, sentence.end)}
-          </>
-        ) : (
-          text.slice(sentence.start, sentence.end)
-        )}
-      </span>
-      {text.slice(sentence.end)}
-    </>
-  )
-}
-
 function webPhaseText(s: WebState, count?: number): string {
   if (s.phase === 'loading') return '網頁載入中…'
   if (s.phase === 'extracting') return '正在找正文…'
   if (s.phase === 'error') return s.error ?? '出錯了'
-  return `找到 ${count ?? s.segments?.length ?? 0} 段正文`
+  return `${count ?? s.segments?.length ?? 0} 段`
 }
 
 export default function App() {
@@ -65,7 +47,8 @@ export default function App() {
   const [lecture, setLecture] = useState<LectureView>(EMPTY_LECTURE)
   const [loading, setLoading] = useState<string | null>(null)
   const [dragging, setDragging] = useState(false)
-  const [question, setQuestion] = useState('')
+  const [showStart, setShowStart] = useState(false)
+  const [asking, setAsking] = useState(false)
   const [keyStatus, setKeyStatus] = useState<KeyStatus | null>(null)
   const [showSettings, setShowSettings] = useState(false)
   const [mode, setMode] = useState<'pdf' | 'web' | null>(null)
@@ -132,11 +115,14 @@ export default function App() {
   const openData = useCallback(
     async (data: Uint8Array, name: string) => {
       if (!viewerRef.current) return
+      setShowStart(false)
       resetLesson()
       if (mode === 'web') void window.teachme.web.close()
       setMode('pdf')
       setWebState(null)
       setLoading(`正在開啟 ${name}…`)
+      // 等版面換成「有文件」的樣子，PDF 才量得到閱讀區真正的寬度
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
       try {
         await attach(await PdfSource.open(data, name, viewerRef.current))
       } catch (e) {
@@ -148,13 +134,14 @@ export default function App() {
     [mode, resetLesson, attach]
   )
 
-  const openUrl = (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!urlInput.trim()) return
+  const openUrl = (url: string) => {
+    if (!url.trim()) return
+    setShowStart(false)
+    setUrlInput(url.trim())
     resetLesson()
     viewerRef.current?.replaceChildren()
     setMode('web')
-    void window.teachme.web.open(urlInput)
+    void window.teachme.web.open(url.trim())
   }
 
   // 網頁狀態：換頁就重來；抽完正文就接上講課引擎
@@ -181,7 +168,7 @@ export default function App() {
 
   // 網頁畫面是主程序疊上來的原生 view：位置跟著 viewer 區塊，有對話框或錯誤畫面時藏起來
   const wrapRef = useRef<HTMLElement>(null)
-  const webVisible = mode === 'web' && !showSettings && !webState?.blocking
+  const webVisible = mode === 'web' && !showSettings && !showStart && !webState?.blocking
   useEffect(() => {
     window.teachme.web.setVisible(webVisible)
     if (!webVisible || !wrapRef.current) return
@@ -211,13 +198,7 @@ export default function App() {
     const file = [...e.dataTransfer.files].find((f) => /\.pdf$/i.test(f.name) || f.type === 'application/pdf')
     if (file) return openData(new Uint8Array(await file.arrayBuffer()), file.name)
     const url = e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain')
-    if (/^https?:\/\//i.test(url.trim())) {
-      setUrlInput(url.trim())
-      resetLesson()
-      viewerRef.current?.replaceChildren()
-      setMode('web')
-      return void window.teachme.web.open(url.trim())
-    }
+    if (/^https?:\/\//i.test(url.trim())) return openUrl(url.trim())
     setLecture({ ...EMPTY_LECTURE, error: '目前只支援 PDF 和網址' })
   }
 
@@ -236,41 +217,54 @@ export default function App() {
     player.start()
   }
 
-  const submitQuestion = (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!player || !source || !question.trim()) return
-    void player.ask(question, source.title)
-    setQuestion('')
-  }
-
-  // 快捷鍵：空白鍵暫停／繼續，左右鍵上一段／下一段（在輸入框裡打字時不攔）
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (!player || st.status === 'idle') return
-      if ((e.target as HTMLElement).closest('input, textarea, select')) return
-      if (e.key === ' ') {
-        e.preventDefault()
-        player.toggle()
-      } else if (e.key === 'ArrowRight') player.next()
-      else if (e.key === 'ArrowLeft') player.prev()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [player, st.status])
 
   const item = lecture.items[st.index] ?? player?.lectureItems[st.index]
   const started = st.status !== 'idle'
-  const canAsk = st.status === 'paused' || st.status === 'asking' || st.status === 'answering'
-  const statusText: Record<PlayerState['status'], string> = {
-    idle: '',
-    playing: '上課中',
-    paused: '已暫停',
-    waiting: '講稿產生中…',
-    asking: 'AI 思考中…',
-    answering: '回答中',
-    finished: '下課了'
-  }
   const error = st.error ?? lecture.error
+  const canStart = !!source && (!!keyStatus?.hasKey || lecture.complete)
+
+  const togglePlay = () => {
+    if (!player) return
+    if (st.status === 'idle') startLesson()
+    else player.toggle()
+  }
+  const openAsk = () => {
+    if (!player || !started) return
+    player.pause()
+    setAsking(true)
+  }
+  const submitQuestion = (q: string) => {
+    if (!player || !source) return
+    void player.ask(q, source.title)
+    setAsking(false)
+  }
+
+  // 快捷鍵：空白鍵暫停／繼續，左右鍵上一段／下一段，/ 提問（在輸入框裡打字時不攔）
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!player || showStart || showSettings) return
+      if ((e.target as HTMLElement).closest('input, textarea, select')) return
+      if (e.key === ' ') {
+        e.preventDefault()
+        if (st.status === 'idle') {
+          if (canStart) startLesson()
+        } else player.toggle()
+      } else if (st.status === 'idle') return
+      else if (e.key === 'ArrowRight') player.next()
+      else if (e.key === 'ArrowLeft') player.prev()
+      else if (e.key === '/') {
+        e.preventDefault()
+        openAsk()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  })
+
+  const docTitle = source?.title ?? (mode === 'web' ? webState?.title || webState?.url : '') ?? ''
+  const startError = !mode ? lecture.error : null
+  const webHint =
+    mode === 'web' && webState && webState.phase !== 'ready' && !webState.blocking ? webPhaseText(webState) : null
 
   return (
     <div
@@ -280,157 +274,104 @@ export default function App() {
         setDragging(true)
       }}
       onDragLeave={(e) => {
-        if (e.currentTarget === e.target) setDragging(false)
+        if (e.currentTarget === e.target || !e.relatedTarget) setDragging(false)
       }}
       onDrop={onDrop}
     >
-      <header className="topbar">
-        <button onClick={pickFile}>開啟 PDF</button>
-        <form className="url" onSubmit={openUrl}>
-          <input
-            value={urlInput}
-            onChange={(e) => setUrlInput(e.target.value)}
-            placeholder="或貼上網址，例如 https://zh.wikipedia.org/wiki/光合作用"
-            spellCheck={false}
-          />
-          <button type="submit" disabled={!urlInput.trim()}>
-            開啟網址
-          </button>
-        </form>
-        <div className="title">{source?.title ?? (mode === 'web' ? webState?.title : '') ?? ''}</div>
-        {mode === 'web' && webState && (
-          <span className={`badge ${webState.phase === 'error' ? 'bad' : ''}`}>
-            {webPhaseText(webState, source?.segments.length)}
-          </span>
-        )}
-        {mode === 'web' && (webState?.phase === 'ready' || (webState?.phase === 'error' && !webState.blocking)) && !started && (
-          <button onClick={() => void window.teachme.web.reextract()} title="登入或頁面內容變了之後重抓段落">
-            重抓
-          </button>
-        )}
-        {source && !started && (
-          <button className="primary" onClick={startLesson} disabled={!keyStatus?.hasKey && !lecture.complete}>
-            {lecture.complete ? '開始上課' : lecture.items.length ? '繼續產生並上課' : '開始上課'}
-          </button>
-        )}
-        {lecture.generating && (
-          <div className="progress" title="講稿產生進度">
-            <div style={{ width: `${Math.round(lecture.progress * 100)}%` }} />
-            <span>講稿 {Math.round(lecture.progress * 100)}%</span>
+      <header className="header">
+        <div className="brand">
+          <span className="logo">T</span>
+          <span className="brand-name">TeachMe</span>
+        </div>
+        {mode && (
+          <div className="doc-pill" title={mode === 'web' ? webState?.url : docTitle}>
+            {mode === 'web' ? <IconGlobe size={16} /> : <IconFile size={16} />}
+            <span className="doc-title">{docTitle || '開啟中…'}</span>
+            {mode === 'web' && webState && (
+              <span className={`phase ${webState.phase}`}>{webPhaseText(webState, source?.segments.length)}</span>
+            )}
+            {mode === 'web' && (webState?.phase === 'ready' || (webState?.phase === 'error' && !webState.blocking)) && !started && (
+              <button className="icon-btn small" onClick={() => void window.teachme.web.reextract()} title="登入或頁面變了之後重抓內容" aria-label="重抓">
+                <IconRefresh />
+              </button>
+            )}
           </div>
         )}
-        {lecture.complete && !lecture.generating && source && <span className="badge">講稿已存在本機</span>}
+        <div className="header-spacer" />
         {keyStatus?.source === 'fake' && (
-          <span className="mode-chip test" title="TEACHME_FAKE_LLM=1：不呼叫 AI，講稿和回答都是假資料">
-            測試模式・假講稿
-          </span>
+          <span className="mode-chip test" title="TEACHME_FAKE_LLM=1：不呼叫 AI，講稿和回答都是假資料">測試模式</span>
         )}
         {keyStatus && !keyStatus.hasKey && (
-          <span className="mode-chip warn" title="到「設定」填 API 金鑰才能產生講稿">
+          <button className="mode-chip warn as-btn" onClick={() => setShowSettings(true)} title="到設定填 API 金鑰">
             尚未設定金鑰
-          </span>
+          </button>
         )}
-        <button onClick={() => setShowSettings(true)} className={keyStatus?.hasKey ? '' : 'warn'}>
-          設定{keyStatus?.hasKey ? '' : '（缺金鑰）'}
+        {lecture.complete && source && <span className="saved" title="這份講稿存在本機，下次打開不用重新產生">已存本機</span>}
+        {mode && (
+          <button className="btn ghost" onClick={() => setShowStart(true)}>
+            <IconPlus /> <span className="hide-narrow">新文件</span>
+          </button>
+        )}
+        <button className="icon-btn" onClick={() => setShowSettings(true)} aria-label="設定" title="設定">
+          <IconSettings />
         </button>
       </header>
 
-      <main className="viewer-wrap" ref={wrapRef}>
-        <div className="viewer" ref={viewerRef} />
-        {!mode && !loading && (
-          <div className="empty">
-            <p>把 PDF 拖進來、按「開啟 PDF」，或在上面貼網址</p>
-            <p className="hint">之後會支援 PPT、Word</p>
-          </div>
-        )}
-        {mode === 'web' && webState?.blocking && (
-          <div className="empty">
-            <p className="bad">{webState.error}</p>
-            <p className="hint">檢查網址後再按「開啟網址」</p>
-          </div>
-        )}
-        {loading && <div className="empty">{loading}</div>}
-        {dragging && <div className="dropzone">放開來開啟</div>}
-      </main>
-
-      {source && (
-        <footer className="panel">
-          {error && <div className="error">{error}</div>}
-          <div className="subtitle">
-            {item ? (
-              <>
-                <p className={`script ${st.part === 'script' ? 'active' : ''}`}>
-                  <Highlighted
-                    text={item.script}
-                    sentence={st.part === 'script' ? st.sentence : null}
-                    word={st.part === 'script' ? st.word : null}
-                  />
-                </p>
-                {item.extra && (
-                  <p className={`extra ${st.part === 'extra' ? 'active' : ''}`}>
-                    <b>補充　</b>
-                    <Highlighted
-                      text={item.extra}
-                      sentence={st.part === 'extra' ? st.sentence : null}
-                      word={st.part === 'extra' ? st.word : null}
-                    />
-                  </p>
-                )}
-              </>
-            ) : (
-              <p className="muted">
-                {started ? statusText[st.status] : `共 ${source.segments.length} 段原文。按「開始上課」。`}
-              </p>
-            )}
-          </div>
-
-          {st.qa && canAsk && (
-            <div className="qa">
-              <div className="q">問：{st.qa.question}</div>
-              <div className="a">
-                {st.status === 'asking' ? (
-                  '思考中…'
-                ) : (
-                  <Highlighted
-                    text={st.qa.answer}
-                    sentence={st.answerWord ? { start: 0, end: st.answerWord.end } : null}
-                    word={st.answerWord}
-                  />
-                )}
-              </div>
+      <div className={`body ${mode ? 'has-doc' : ''}`}>
+        <main className="reader" ref={wrapRef}>
+          <div className="viewer" ref={viewerRef} />
+          {loading && <div className="reader-msg"><div className="spinner" />{loading}</div>}
+          {mode === 'web' && webState?.blocking && (
+            <div className="reader-msg">
+              <p className="bad">{webState.error}</p>
+              <button className="btn" onClick={() => setShowStart(true)}>換一個網址</button>
             </div>
           )}
-
-          <div className="controls">
-            <button onClick={() => player?.prev()} disabled={!started} title="上一段（←）">
-              ⏮ 上一段
-            </button>
-            <button className="primary big" onClick={() => player?.toggle()} disabled={!started} title="空白鍵">
-              {st.status === 'playing' || st.status === 'waiting' ? '⏸ 暫停' : '▶ 繼續'}
-            </button>
-            <button onClick={() => player?.next()} disabled={!started} title="下一段（→）">
-              下一段 ⏭
-            </button>
-            <span className="status">
-              {statusText[st.status]}
-              {lecture.items.length > 0 && started && `　${Math.min(st.index + 1, lecture.items.length)} / ${lecture.items.length}`}
-            </span>
-            <form className="ask" onSubmit={submitQuestion}>
-              <input
-                value={question}
-                onChange={(e) => setQuestion(e.target.value)}
-                onFocus={() => player?.pause()}
-                placeholder={started ? '有問題？打字問老師（會先暫停）' : '開始上課後可以提問'}
-                disabled={!started || !item}
-              />
-              <button type="submit" disabled={!question.trim() || !item || (!canAsk && st.status !== 'playing')}>
-                提問
-              </button>
-            </form>
+        </main>
+        {mode && (
+          <div className="side">
+            {asking && <AskBox onSubmit={submitQuestion} onClose={() => setAsking(false)} busy={st.status === 'asking'} />}
+            <LessonPanel st={st} item={item} segmentCount={source?.segments.length ?? 0} error={error} hint={webHint} />
           </div>
-        </footer>
+        )}
+        {!mode && (
+          <StartScreen
+            keyStatus={keyStatus}
+            error={startError}
+            onPickFile={pickFile}
+            onOpenUrl={openUrl}
+            onOpenSettings={() => setShowSettings(true)}
+          />
+        )}
+      </div>
+
+      {mode && (
+        <PlayerBar
+          status={st.status}
+          index={st.index}
+          total={lecture.items.length}
+          segmentCount={source?.segments.length ?? 0}
+          generating={lecture.generating ? lecture.progress : null}
+          canStart={canStart}
+          onToggle={togglePlay}
+          onPrev={() => player?.prev()}
+          onNext={() => player?.next()}
+          onSeek={(i) => player?.seek(i)}
+          onAsk={openAsk}
+        />
       )}
 
+      {showStart && mode && (
+        <StartScreen
+          keyStatus={keyStatus}
+          error={null}
+          onPickFile={pickFile}
+          onOpenUrl={openUrl}
+          onOpenSettings={() => setShowSettings(true)}
+          onClose={() => setShowStart(false)}
+        />
+      )}
+      {dragging && <div className="drop-overlay">放開來開啟</div>}
       {showSettings && (
         <Settings
           keyStatus={keyStatus}

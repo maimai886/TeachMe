@@ -14,8 +14,8 @@ function createWindow(): void {
   win = new BrowserWindow({
     width: 1280,
     height: 860,
-    minWidth: 900,
-    minHeight: 600,
+    minWidth: 520,
+    minHeight: 480,
     title: 'TeachMe',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),

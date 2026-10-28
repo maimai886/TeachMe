@@ -17,6 +17,7 @@ interface PageState {
   page: PDFPageProxy
   el: HTMLDivElement
   viewport: PageViewport
+  baseWidth: number
   items: PdfTextItem[]
   textContent: Awaited<ReturnType<PDFPageProxy['getTextContent']>>
   itemSegId: (string | null)[]
@@ -39,6 +40,9 @@ export class PdfSource implements LessonSource {
   private pendingScroll = false
   private observer: IntersectionObserver
   private box: HTMLDivElement | null = null
+  private resizeObs: ResizeObserver
+  private resizeTimer = 0
+  private lastWidth = 0
 
   private constructor(
     readonly docKey: string,
@@ -58,6 +62,46 @@ export class PdfSource implements LessonSource {
       { root: container, rootMargin: '1200px 0px' }
     )
     container.addEventListener('click', this.handleClick)
+    // 視窗或閱讀區改變寬度：頁面跟著縮放重畫（畫面縮小也不會超出去）
+    this.resizeObs = new ResizeObserver(() => {
+      clearTimeout(this.resizeTimer)
+      this.resizeTimer = window.setTimeout(() => this.relayout(), 200)
+    })
+    this.resizeObs.observe(container)
+  }
+
+  private fitScale(baseWidth: number): number {
+    const width = this.container.clientWidth - 48
+    return Math.min(2, Math.max(0.4, width / baseWidth))
+  }
+
+  private sizePage(p: PageState, scale: number): void {
+    p.viewport = p.page.getViewport({ scale })
+    p.el.style.width = `${Math.floor(p.viewport.width)}px`
+    p.el.style.height = `${Math.floor(p.viewport.height)}px`
+    p.el.style.setProperty('--scale-factor', String(scale))
+    p.el.style.setProperty('--total-scale-factor', String(scale))
+    p.el.style.setProperty('--scale-round-x', '1px')
+    p.el.style.setProperty('--scale-round-y', '1px')
+  }
+
+  private relayout(): void {
+    const width = this.container.clientWidth
+    if (!width || Math.abs(width - this.lastWidth) < 8) return
+    this.lastWidth = width
+    let changed = false
+    for (const p of this.pages) {
+      const scale = this.fitScale(p.baseWidth)
+      if (Math.abs(scale - p.viewport.scale) / p.viewport.scale < 0.03) continue
+      changed = true
+      this.sizePage(p, scale)
+      if (p.rendering) continue // 畫到一半的那頁，畫完發現尺寸變了會自己重畫
+      p.el.replaceChildren()
+      p.rendered = false
+      this.observer.unobserve(p.el)
+      this.observer.observe(p.el)
+    }
+    if (changed && this.current) this.highlight(this.current)
   }
 
   static async open(data: Uint8Array, name: string, container: HTMLElement): Promise<PdfSource> {
@@ -75,15 +119,13 @@ export class PdfSource implements LessonSource {
     const title = metaTitle && !/\.\w{2,5}$/.test(metaTitle) ? metaTitle : name.replace(/\.pdf$/i, '')
 
     container.replaceChildren()
-    const width = container.clientWidth - 48
     const segments: Segment[] = []
     const src = new PdfSource(`pdf-${hash}-s${SEGMENTER_VERSION}`, title, segments, task, container)
+    src.lastWidth = container.clientWidth
 
     for (let num = 1; num <= doc.numPages; num++) {
       const page = await doc.getPage(num)
       const base = page.getViewport({ scale: 1 })
-      const scale = Math.min(2, Math.max(0.6, width / base.width))
-      const viewport = page.getViewport({ scale })
       const textContent = await page.getTextContent()
       const items = textContent.items.filter((it): it is typeof it & PdfTextItem => 'str' in it)
       const { segments: segs, itemSeg } = segmentPage(items, num)
@@ -92,25 +134,21 @@ export class PdfSource implements LessonSource {
       const el = document.createElement('div')
       el.className = 'pdf-page'
       el.dataset.page = String(num)
-      el.style.width = `${Math.floor(viewport.width)}px`
-      el.style.height = `${Math.floor(viewport.height)}px`
-      el.style.setProperty('--scale-factor', String(scale))
-      el.style.setProperty('--total-scale-factor', String(scale))
-      el.style.setProperty('--scale-round-x', '1px')
-      el.style.setProperty('--scale-round-y', '1px')
       container.append(el)
 
       const state: PageState = {
         num,
         page,
         el,
-        viewport,
+        viewport: base,
+        baseWidth: base.width,
         items,
         textContent,
         itemSegId: itemSeg.map((i) => (i >= 0 ? segs[i].id : null)),
         rendered: false,
         rendering: false
       }
+      src.sizePage(state, src.fitScale(base.width))
       src.pages.push(state)
       for (const s of segs) src.segPage.set(s.id, state)
       src.observer.observe(el)
@@ -121,30 +159,26 @@ export class PdfSource implements LessonSource {
   private async renderPage(p: PageState): Promise<void> {
     if (p.rendered || p.rendering) return
     p.rendering = true
+    const vp = p.viewport
     const dpr = window.devicePixelRatio || 1
     const canvas = document.createElement('canvas')
-    canvas.width = Math.floor(p.viewport.width * dpr)
-    canvas.height = Math.floor(p.viewport.height * dpr)
-    canvas.style.width = `${Math.floor(p.viewport.width)}px`
-    canvas.style.height = `${Math.floor(p.viewport.height)}px`
-    p.el.append(canvas)
-    await p.page.render({
-      canvas,
-      viewport: p.viewport,
-      transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined
-    }).promise
-
+    canvas.width = Math.floor(vp.width * dpr)
+    canvas.height = Math.floor(vp.height * dpr)
+    canvas.style.width = `${Math.floor(vp.width)}px`
+    canvas.style.height = `${Math.floor(vp.height)}px`
     const layer = document.createElement('div')
     layer.className = 'textLayer'
-    p.el.append(layer)
-    const tl = new pdfjs.TextLayer({ textContentSource: p.textContent, container: layer, viewport: p.viewport })
+    await p.page.render({ canvas, viewport: vp, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined }).promise
+    const tl = new pdfjs.TextLayer({ textContentSource: p.textContent, container: layer, viewport: vp })
     await tl.render()
+    p.rendering = false
+    if (p.viewport !== vp) return void this.renderPage(p) // 畫的時候尺寸又變了：用新尺寸重畫
     tl.textDivs.forEach((div, i) => {
       const id = p.itemSegId[i]
       if (id) div.dataset.seg = id
     })
+    p.el.replaceChildren(canvas, layer)
     p.rendered = true
-    p.rendering = false
     if (this.current && this.segPage.get(this.current) === p) this.applyHighlight()
   }
 
@@ -205,6 +239,8 @@ export class PdfSource implements LessonSource {
 
   dispose(): void {
     this.observer.disconnect()
+    this.resizeObs.disconnect()
+    clearTimeout(this.resizeTimer)
     this.container.removeEventListener('click', this.handleClick)
     this.container.replaceChildren()
     void this.task.destroy()
