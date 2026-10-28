@@ -4,6 +4,8 @@
 // - 側邊欄：詳細設定和完整內容；推開原頁（寬度不超過視窗的 30%），太窄的視窗改成浮在上面
 // 容器放在 Shadow DOM 裡，CSS 和原網頁互不影響；iframe 是擴充的 origin，不受網頁 CSP 限制，麥克風只要授權一次。
 
+import { extAlive } from '../alive'
+
 export type Layout = 'mini' | 'sidebar'
 
 export interface HostState {
@@ -61,26 +63,52 @@ export class TeachMeHost {
   /** 正在拖拉寬度：每一步直接改，不做推開動畫 */
   private dragging = false
 
+  private hostEl: HTMLElement
+  private onResize = () => this.apply()
+  private pushStyle: HTMLElement | null = null
+
   constructor(private frameSrc: () => Promise<string>, private notifyLayout: (layout: Layout | 'hidden') => void) {
     const host = document.createElement('teachme-host')
     host.style.cssText = 'all: initial;'
+    this.hostEl = host
     this.root = host.attachShadow({ mode: 'closed' })
     const style = document.createElement('style')
     style.textContent = CSS_TEXT
     this.root.append(style)
     document.documentElement.append(host)
     window.addEventListener('scroll', this.onScroll, { passive: true })
-    window.addEventListener('resize', () => this.apply())
+    window.addEventListener('resize', this.onResize)
   }
 
   async init(): Promise<void> {
-    const saved = (await chrome.storage.local.get(KEY))[KEY] as Partial<HostState> | undefined
+    if (!extAlive()) return
+    const all = (await chrome.storage.local.get(KEY).catch(() => ({}))) as Record<string, unknown>
+    const saved = all[KEY] as Partial<HostState> | undefined
     this.state = { ...DEFAULTS, ...saved }
     if (this.state.visible) await this.show()
   }
 
   private save(): void {
-    void chrome.storage.local.set({ [KEY]: this.state })
+    if (!extAlive()) return
+    chrome.storage.local.set({ [KEY]: this.state }).catch(() => {})
+  }
+
+  /** 小播放列在畫面上的位置（擴充失效時，提示放在同一個地方） */
+  get miniSpot(): { right: number; bottom: number } {
+    return { right: this.state.miniRight, bottom: this.state.miniBottom }
+  }
+
+  /** 擴充失效（重新載入、更新）：整個拿掉，原頁的推開也還原。不寫入設定 */
+  destroy(): void {
+    window.removeEventListener('scroll', this.onScroll)
+    window.removeEventListener('resize', this.onResize)
+    this.frame?.remove()
+    this.frame = null
+    this.handle?.remove()
+    this.bubbleEl?.remove()
+    this.dragging = true // 還原推開時不做動畫
+    this.setPushMargin(0)
+    this.hostEl.remove()
   }
 
   get visible(): boolean {
@@ -206,11 +234,13 @@ export class TeachMeHost {
    * - 固定在右邊、會被側邊欄蓋住的元素（頂部列、右下角按鈕）往左移；關掉時還原
    */
   private setPushMargin(px: number): void {
-    let style = document.getElementById(PUSH_STYLE_ID)
+    // 只動自己建的那個 style（擴充更新後，新舊兩份內容腳本可能同時在頁面上）
+    let style = this.pushStyle?.isConnected ? this.pushStyle : null
     if (!px) {
-      if (!style) return
+      if (!style && !this.moved.size) return
       this.flip(() => {
-        style!.remove()
+        style?.remove()
+        this.pushStyle = null
         for (const [el, o] of this.moved) {
           el.style.right = o.right
           el.style.maxWidth = o.maxWidth
@@ -223,6 +253,7 @@ export class TeachMeHost {
       style = document.createElement('style')
       style.id = PUSH_STYLE_ID
       ;(document.head ?? document.documentElement).append(style)
+      this.pushStyle = style
     }
     const css = `html{margin-right:${Math.round(px)}px!important;position:relative!important}`
     if (style.textContent === css) return this.moveFixed(px)

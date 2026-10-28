@@ -52,6 +52,15 @@ export class Glide {
     if (document.body) new ResizeObserver(refresh).observe(document.body)
   }
 
+  /** 整個拿掉（擴充失效時） */
+  destroy(): void {
+    clearTimeout(this.clearTimer)
+    this.ranges = []
+    this.boxes = []
+    this.layer?.remove()
+    this.layer = null
+  }
+
   /** 換到新的句子（空陣列：收起來） */
   set(ranges: Range[]): void {
     this.ranges = ranges

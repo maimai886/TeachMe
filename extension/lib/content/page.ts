@@ -4,6 +4,7 @@ import type { ExtractResult, FromPage, HighlightCmd, HostAction, ToPage } from '
 import { extract, mapped, selectedIds, waitStable } from './extract'
 import { indexOf, rangeOf } from './textmap'
 import { Glide } from './glide'
+import { safeSend } from '../alive'
 
 const STYLE_ID = 'teachme-style'
 const IMG_ATTR = 'data-teachme-hl'
@@ -13,11 +14,12 @@ let active = false
 let toggleKey = ' '
 let marker: HTMLDivElement | null = null
 let currentSeg: string | null = null
+let urlTimer = 0
 /** 目前這一小句：浮動色塊，換句時滑過去 */
 let glide: Glide | null = null
 const clauseLayer = () => (glide ??= new Glide())
 
-const send = (msg: FromPage) => chrome.runtime.sendMessage(msg).catch(() => {})
+const send = (msg: FromPage) => void safeSend(msg)
 
 function ensureStyle(): void {
   if (document.getElementById(STYLE_ID)) return
@@ -170,7 +172,7 @@ function watchUrl(): void {
   }
   window.addEventListener('popstate', check)
   window.addEventListener('hashchange', check)
-  setInterval(check, 700)
+  urlTimer = window.setInterval(check, 700)
 }
 
 export interface PageHooks {
@@ -184,6 +186,21 @@ export function segmentRect(segId: string): { left: number; top: number; bottom:
   if (!m || !m.el.isConnected) return null
   const r = m.el.getBoundingClientRect()
   return { left: r.left + scrollX, top: r.top + scrollY, bottom: r.bottom + scrollY }
+}
+
+/** 擴充失效（重新載入、更新）：收掉這個舊內容腳本在頁面上留下的東西，不再接收事件 */
+export function stopPageAgent(): void {
+  setActive(false)
+  clearAll()
+  glide?.destroy()
+  glide = null
+  mapped.clear()
+  window.removeEventListener('keydown', onKey, true)
+  document.removeEventListener('click', onClick, true)
+  document.removeEventListener('mousemove', onMove)
+  clearInterval(urlTimer)
+  for (const el of document.querySelectorAll(`[${SEG_ATTR}]`)) el.removeAttribute(SEG_ATTR)
+  document.getElementById(STYLE_ID)?.remove()
 }
 
 export function startPageAgent(hooks: PageHooks): void {

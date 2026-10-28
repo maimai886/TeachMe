@@ -112,3 +112,6 @@ html.mini-layout #root { height: auto; position: fixed; right: 0; bottom: 0; }
 .coverage-item:hover { background: var(--surface-2); }
 .coverage-item.on { background: var(--accent-soft); }
 .mini .coverage-menu { width: 0; min-width: 100%; box-sizing: border-box; }
+
+/* 擴充更新後留下的舊 iframe */
+.mini.retired .mini-status { max-width: none; color: var(--ink); padding: 0 8px; }

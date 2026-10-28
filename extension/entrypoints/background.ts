@@ -99,6 +99,18 @@ async function toggleOnTab(tab: chrome.tabs.Tab): Promise<void> {
   }
 }
 
+/** 擴充更新後，把新版內容腳本注入已經開著的一般網頁 */
+async function reinjectOpenTabs(): Promise<void> {
+  const tabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*', 'file:///*'] })
+  await Promise.all(
+    tabs.map((t) =>
+      t.id === undefined || t.discarded
+        ? null
+        : chrome.scripting.executeScript({ target: { tabId: t.id }, files: ['content-scripts/content.js'] }).catch(() => {})
+    )
+  )
+}
+
 export default defineBackground(() => {
   // 點工具列圖示（或 Alt+T）：在頁面上打開／收起 TeachMe（小播放列）
   chrome.action.onClicked.addListener((tab) => void toggleOnTab(tab))
@@ -108,7 +120,10 @@ export default defineBackground(() => {
   chrome.tabs.onUpdated.addListener((id, info, tab) => (info.url || info.status === 'complete') && updatePopup(id, tab.url))
   chrome.tabs.onActivated.addListener(({ tabId }) => void chrome.tabs.get(tabId).then((t) => updatePopup(tabId, t.url)))
 
-  chrome.runtime.onInstalled.addListener(() => {
+  chrome.runtime.onInstalled.addListener((details) => {
+    // 更新（含開發時重新載入）：已經開著的分頁上的舊內容腳本失效了，重新注入新版，TeachMe 原本開著就接著顯示
+    // （舊版偵測到失效會自己收掉；注入不了的頁面，舊版會提示重新整理）
+    if (details.reason === 'update') void reinjectOpenTabs()
     chrome.contextMenus.create({
       id: 'teachme-open-pdf',
       title: '用 TeachMe 開啟這個 PDF',
