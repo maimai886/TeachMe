@@ -3,12 +3,12 @@ import { IconAsk, IconNext, IconPause, IconPlay, IconPrev } from './Icons'
 
 const STATUS_TEXT: Record<Status, string> = {
   idle: '準備好了',
-  playing: '上課中',
+  playing: '播放中',
   paused: '已暫停',
-  waiting: '講稿產生中…',
-  asking: '老師思考中…',
+  waiting: '準備內容中…',
+  asking: '思考中…',
   answering: '回答中',
-  finished: '下課了'
+  finished: '播完了'
 }
 
 /** 底部播放列：上一段／播放暫停／下一段、進度（可拖）、講稿產生進度、右側放設定 */
@@ -43,7 +43,7 @@ export function PlayerBar(props: {
           className={`play-btn ${!started ? 'pulse' : ''}`}
           onClick={props.onToggle}
           disabled={!started && !props.canStart}
-          title={started ? '暫停／繼續（空白鍵）' : '開始上課'}
+          title={started ? '暫停／繼續（空白鍵）' : '開始'}
           aria-label={playing ? '暫停' : '播放'}
         >
           {playing ? <IconPause /> : <IconPlay />}
@@ -55,7 +55,7 @@ export function PlayerBar(props: {
 
       <div className="timeline">
         <div className="timeline-top">
-          <span className="state">{started ? STATUS_TEXT[props.status] : props.canStart ? '按 ▶ 開始上課' : STATUS_TEXT.idle}</span>
+          <span className="state">{started ? STATUS_TEXT[props.status] : props.canStart ? '按 ▶ 開始' : STATUS_TEXT.idle}</span>
           <span className="count">
             {started && props.total
               ? `${Math.min(props.index + 1, props.total)} / ${props.total} 段`

@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import type { KeyStatus, LectureItem, LectureStyle, WebState } from '@shared/types'
+import type { KeyStatus, LectureItem, WebState } from '@shared/types'
+import { optionsVariant, type LessonOptions } from '@shared/styles'
+import { originalItems, readableSegments } from './engine/original'
 import { LessonPlayer, type PlayerState } from './engine/player'
 import { PdfSource } from './sources/pdfSource'
 import { WebSource } from './sources/webSource'
 import type { LessonSource } from './sources/types'
 import { Settings } from './components/Settings'
-import { PlaybackSettings } from './components/PlaybackSettings'
-import { loadPrefs, pickVoice, savePrefs, type PlaybackPrefs } from './engine/prefs'
+import { ModeSwitch, PlaybackSettings } from './components/PlaybackSettings'
+import { lessonOptions, loadPrefs, pickVoice, savePrefs, type PlaybackPrefs } from './engine/prefs'
 import { Speaker } from './engine/speech'
 import { StartScreen } from './components/StartScreen'
 import { PlayerBar } from './components/PlayerBar'
@@ -57,6 +59,8 @@ export default function App() {
   const [popoverOpen, setPopoverOpen] = useState(false)
   const [asking, setAsking] = useState(false)
   const [keyStatus, setKeyStatus] = useState<KeyStatus | null>(null)
+  const keyRef = useRef(keyStatus)
+  keyRef.current = keyStatus
   const [showSettings, setShowSettings] = useState(false)
   const [mode, setMode] = useState<'pdf' | 'web' | null>(null)
   const [urlInput, setUrlInput] = useState('')
@@ -71,7 +75,7 @@ export default function App() {
   useEffect(() => {
     if (!source) return
     return window.teachme.onLectureProgress((p) => {
-      if (p.docKey !== source.docKey || p.style !== prefsRef.current.style) return
+      if (p.docKey !== source.docKey || p.optionsKey !== optionsVariant(effective())) return
       const generating = !p.lecture.complete && !p.error
       setLecture({
         items: p.lecture.items,
@@ -102,25 +106,39 @@ export default function App() {
     setLecture(EMPTY_LECTURE)
   }, [])
 
-  /** 來源準備好之後：建講課引擎、套聲音設定、讀本機快取 */
   const applyVoice = (p: LessonPlayer, pr: PlaybackPrefs) => {
     p.speaker.voice = pickVoice(pr.voiceURI)
     p.speaker.rate = pr.rate
     p.speaker.volume = pr.volume
+    p.askStyle = { style: pr.style, customStyle: pr.customStyle }
   }
 
-  /** 來源準備好之後：建講課引擎、套播放設定、讀本機快取（依目前的語氣） */
+  /** 實際用的設定：沒有設定 AI 時只能逐字朗讀原文（絕不默默產生假講稿） */
+  function effective(pr: PlaybackPrefs = prefsRef.current, ks: KeyStatus | null = keyRef.current): LessonOptions {
+    const o = lessonOptions(pr)
+    return ks && !ks.hasKey ? { ...o, mode: 'original', originalExtras: false } : o
+  }
+
+  /** 這個設定下的講稿：逐字朗讀直接用原文；其他讀本機快取（沒有就是空的，按播放時產生） */
+  const lectureFor = async (src: LessonSource, o: LessonOptions): Promise<LectureView> => {
+    if (o.mode === 'original' && !o.originalExtras) {
+      return { ...EMPTY_LECTURE, items: originalItems(src.segments), complete: true, progress: 1 }
+    }
+    const cached = await window.teachme.loadLecture(src.docKey, o, src.fingerprint)
+    return cached
+      ? { ...EMPTY_LECTURE, items: cached.items, complete: cached.complete, progress: cached.complete ? 1 : 0 }
+      : EMPTY_LECTURE
+  }
+
+  /** 來源準備好之後：建播放引擎、套播放設定、讀講稿 */
   const attach = useCallback(async (src: LessonSource) => {
     const p = new LessonPlayer(src)
     await Speaker.whenVoicesReady()
     applyVoice(p, prefsRef.current)
-    const cached = await window.teachme.loadLecture(src.docKey, prefsRef.current.style, src.fingerprint)
-    setLecture(
-      cached
-        ? { ...EMPTY_LECTURE, items: cached.items, complete: cached.complete, progress: cached.complete ? 1 : 0 }
-        : EMPTY_LECTURE
-    )
-    if (cached) p.setItems(cached.items, false)
+    const ks = keyRef.current ?? (await window.teachme.getKeyStatus())
+    const lec = await lectureFor(src, effective(prefsRef.current, ks))
+    setLecture(lec)
+    if (lec.items.length) p.setItems(lec.items, false)
     sourceRef.current = src
     playerRef.current = p
     setSource(src)
@@ -160,7 +178,7 @@ export default function App() {
     void window.teachme.web.open(url.trim())
   }
 
-  // 網頁狀態：換頁就重來；抽完正文就接上講課引擎
+  // 網頁狀態：換頁就重來；抽完正文就接上播放引擎
   useEffect(() => {
     return window.teachme.web.onState((s) => {
       setWebState(s)
@@ -220,22 +238,25 @@ export default function App() {
     setLecture({ ...EMPTY_LECTURE, error: '目前只支援 PDF 和網址' })
   }
 
-  const startLesson = (p = player, src = source, lec = lecture) => {
+  const startLesson = (p = player, src = source, lec = lecture, startAt?: string) => {
     if (!src || !p) return
     if (!lec.complete) {
+      const o = effective()
       setLecture((l) => ({ ...l, generating: true, error: null }))
       p.setItems(lec.items, true)
-      // 有圖的頁面先畫成圖片一起送（只有 PDF 需要；網頁的圖由主程序下載）
-      void (src.loadImages?.() ?? Promise.resolve(undefined))
+      // 有圖的頁面先畫成圖片一起送（只有 PDF、只有白話解說需要；網頁的圖由主程序下載）
+      const images = o.mode === 'explain' ? (src.loadImages?.() ?? Promise.resolve(undefined)) : Promise.resolve(undefined)
+      void images
         .catch(() => undefined)
-        .then((images) =>
+        .then((imgs) =>
           window.teachme.generateLecture({
             docKey: src.docKey,
             title: src.title,
-            segments: src.segments,
+            segments: o.mode === 'original' ? readableSegments(src.segments) : src.segments,
             fingerprint: src.fingerprint,
-            style: prefsRef.current.style,
-            images
+            options: o,
+            startAt,
+            images: imgs
           })
         )
     }
@@ -244,20 +265,23 @@ export default function App() {
 
   /** 速度、聲音、音量：存起來，正在唸的這句用新設定重唸 */
   const changePrefs = (next: PlaybackPrefs) => {
+    const before = optionsVariant(effective())
     setPrefs(next)
     prefsRef.current = next
     savePrefs(next)
     if (player) {
       applyVoice(player, next)
-      player.applyVoiceChange()
+      // 模式、風格、詳細程度變了：換一份講稿，從同一段接著播
+      if (optionsVariant(effective(next)) !== before) void reloadLecture()
+      else player.applyVoiceChange()
     }
   }
 
   /**
-   * 換語氣或換 AI 來源／模型：講稿是另一份。讀本機的那份（有的話留在同一段）；
-   * 上課中就直接用新設定接著上（沒有就重新產生）
+   * 設定換了（模式、風格、詳細程度、AI 來源／模型）：換一份講稿，留在原文的同一個位置；
+   * 正在播的話直接用新講稿接著播（沒有就產生）
    */
-  const reloadLecture = async (style: LectureStyle) => {
+  const reloadLecture = async () => {
     const src = sourceRef.current
     if (!src) return
     const wasStarted = st.status !== 'idle'
@@ -266,47 +290,44 @@ export default function App() {
     playerRef.current?.dispose()
     const p = new LessonPlayer(src)
     applyVoice(p, prefsRef.current)
-    const cached = await window.teachme.loadLecture(src.docKey, style, src.fingerprint)
-    const lec = cached
-      ? { ...EMPTY_LECTURE, items: cached.items, complete: cached.complete, progress: cached.complete ? 1 : 0 }
-      : EMPTY_LECTURE
-    if (cached) {
-      p.setItems(cached.items, false)
-      if (at) p.jumpTo(at)
-    }
+    const ks = await window.teachme.getKeyStatus()
+    setKeyStatus(ks)
+    keyRef.current = ks
+    const lec = await lectureFor(src, effective(prefsRef.current, ks))
+    const order = new Map(src.segments.map((sg, i) => [sg.id, i]))
+    if (lec.items.length) p.setItems(lec.items, false)
+    // 新講稿已經有這段：直接跳過去；還沒有：從這段開始產生，等它好了接著播
+    const hasIt = !!at && lec.items.some((it) => (order.get(it.sourceId) ?? 0) >= (order.get(at) ?? 0))
+    if (at && hasIt && lec.complete) p.seekToSource(at, order)
+    else if (at) p.waitFor(at, order)
     setLecture(lec)
     playerRef.current = p
     setPlayer(p)
-    const ks = await window.teachme.getKeyStatus()
-    if (wasStarted && (ks.hasKey || lec.complete)) startLesson(p, src, lec)
+    if (wasStarted) startLesson(p, src, lec, at)
+    else if (at && hasIt) p.seekToSource(at, order)
   }
 
-  const changeStyle = async (style: LectureStyle) => {
-    if (style === prefs.style) return
-    const next = { ...prefs, style }
-    setPrefs(next)
-    prefsRef.current = next
-    savePrefs(next)
-    await reloadLecture(style)
-  }
-
-  /** 關掉設定時：講稿用的 AI 換了就換一份講稿 */
+  /** 關掉設定時：講稿用的 AI 或金鑰狀態變了就換一份講稿 */
   const scriptAiRef = useRef('')
   const closeSettings = async () => {
     setShowSettings(false)
     const v = await window.teachme.llm.get()
-    const now = `${v.script.provider}:${v.script.model}`
-    if (scriptAiRef.current && now !== scriptAiRef.current) await reloadLecture(prefsRef.current.style)
+    const ks = await window.teachme.getKeyStatus()
+    const now = `${v.script.provider}:${v.script.model}:${ks.hasKey}`
+    if (scriptAiRef.current && now !== scriptAiRef.current) await reloadLecture()
     scriptAiRef.current = now
   }
   useEffect(() => {
-    void window.teachme.llm.get().then((v) => (scriptAiRef.current = `${v.script.provider}:${v.script.model}`))
+    void Promise.all([window.teachme.llm.get(), window.teachme.getKeyStatus()]).then(
+      ([v, ks]) => (scriptAiRef.current = `${v.script.provider}:${v.script.model}:${ks.hasKey}`)
+    )
   }, [])
 
   const item = lecture.items[st.index] ?? player?.lectureItems[st.index]
   const started = st.status !== 'idle'
   const error = st.error ?? lecture.error
   const canStart = !!source && (!!keyStatus?.hasKey || lecture.complete)
+  const noAi = !!keyStatus && !keyStatus.hasKey
 
   const togglePlay = () => {
     if (!player) return
@@ -388,7 +409,7 @@ export default function App() {
         )}
         {keyStatus && !keyStatus.hasKey && (
           <button className="mode-chip warn as-btn" onClick={() => setShowSettings(true)} title="到設定填 API 金鑰">
-            尚未設定金鑰
+            未設定 AI
           </button>
         )}
         {lecture.complete && source && <span className="saved" title="這份講稿存在本機，下次打開不用重新產生">已存本機</span>}
@@ -416,6 +437,12 @@ export default function App() {
         {mode && (
           <div className="side">
             {asking && <AskBox onSubmit={submitQuestion} onClose={() => setAsking(false)} busy={st.status === 'asking'} />}
+            {noAi && (
+              <div className="banner warn ai-banner">
+                <span>未設定 AI，目前逐字朗讀原文</span>
+                <button className="btn primary small-btn" onClick={() => setShowSettings(true)}>設定 AI</button>
+              </div>
+            )}
             <LessonPanel st={st} item={item} segmentCount={source?.segments.length ?? 0} error={error} notice={lecture.notice ?? null} hint={webHint} />
           </div>
         )}
@@ -444,7 +471,8 @@ export default function App() {
           onSeek={(i) => player?.seek(i)}
           onAsk={openAsk}
         >
-          <PlaybackSettings prefs={prefs} onChange={changePrefs} onStyle={(s) => void changeStyle(s)} onOpenChange={setPopoverOpen} />
+          <ModeSwitch mode={effective().mode} noAi={noAi} onChange={(m) => changePrefs({ ...prefs, mode: m })} />
+          <PlaybackSettings prefs={prefs} noAi={noAi} onChange={changePrefs} onOpenChange={setPopoverOpen} />
         </PlayerBar>
       )}
 

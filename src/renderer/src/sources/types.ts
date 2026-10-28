@@ -1,7 +1,7 @@
 import type { Segment } from '@shared/types'
 
 /**
- * 一份可以拿來上課的來源。講課引擎只透過這個介面和原文互動，所以換來源不用改引擎。
+ * 一份可以播放的來源。播放引擎只透過這個介面和原文互動，所以換來源不用改引擎。
  *
  * PdfSource：PDF（之後 PPT／Word 先用 LibreOffice 轉成 PDF 再交給它）。
  * WebSource：網址。原網頁開在主程序的 WebContentsView，preload/web.ts 在頁面裡切段和高亮。

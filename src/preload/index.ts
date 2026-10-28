@@ -3,7 +3,7 @@ import type { LectureProgress, TeachMeApi, WebState } from '@shared/types'
 
 const api: TeachMeApi = {
   openFile: () => ipcRenderer.invoke('file:open'),
-  loadLecture: (docKey, style, fingerprint) => ipcRenderer.invoke('lecture:load', docKey, style, fingerprint),
+  loadLecture: (docKey, options, fingerprint) => ipcRenderer.invoke('lecture:load', docKey, options, fingerprint),
   generateLecture: (req) => ipcRenderer.invoke('lecture:generate', req),
   cancelGenerate: (docKey) => ipcRenderer.invoke('lecture:cancel', docKey),
   onLectureProgress: (cb) => {

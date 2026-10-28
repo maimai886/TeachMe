@@ -7,6 +7,74 @@ import type { Segment, WebExtract } from '@shared/types'
 import { fixCjkChars } from '@shared/text'
 
 const BLOCK = 'p, li, h1, h2, h3, h4, h5, h6, blockquote, pre, figcaption, dd, dt, td, th'
+/** 整塊當一個單位的內容：程式碼、表格（裡面的段落不再拆開） */
+const UNIT = 'pre, table'
+/** 數學公式（KaTeX、MathJax、MathML） */
+const MATH = '.katex, .katex-display, mjx-container, .MathJax, math'
+const MAX_UNIT_CHARS = 1500
+
+/** 字數統計、閱讀時間（docsify 字數外掛的「14872 字 | 38 分钟」、部落格的「閱讀時間 4 分鐘」） */
+const META_RE = /^(\d[\d,]*\s*(字|words?)\s*[|｜·・]?\s*)?(\d+\s*(分钟|分鐘|min(ute)?s?)(\s*read)?)?$|^(閱讀|阅读|reading)\s*(時間|时间|time)?[:：]?\s*\d+/i
+/** 只有日期 */
+const DATE_RE = /^(published|updated|發佈|發布|发布|更新|發表|日期)?[:：\s]*\d{4}\s*[-/年.]\s*\d{1,2}(\s*[-/月.]\s*\d{1,2}\s*日?)?/i
+/** 作者列 */
+const AUTHOR_RE = /^(作者|撰文|文\s*[／/]|記者|记者|by\s)/i
+/** 分享、導覽、互動按鈕 */
+const UI_RE = /^(分享|share|tweet|讚|赞|收藏|列印|打印|點擊|点击|上一[篇章頁页节]|下一[篇章頁页节]|返回|回到頂部|回到顶部|目錄|目录|評論|评论|留言|登入|登录|訂閱|订阅|💬)/i
+
+/** 是不是雜訊（只看短的區塊，長段落不會被誤刪） */
+function isNoise(text: string): boolean {
+  const t = text.trim()
+  if (!t) return true
+  if (META_RE.test(t)) return true
+  if (t.length <= 40 && (DATE_RE.test(t) || AUTHOR_RE.test(t))) return true
+  if (t.length <= 16 && UI_RE.test(t)) return true
+  return false
+}
+
+/** 唸出來的文字：公式換成「（公式）」，其他保持原文 */
+function spokenText(el: Element): string {
+  if (!el.querySelector(MATH)) return tidy(el.textContent ?? '')
+  const copy = el.cloneNode(true) as Element
+  for (const m of copy.querySelectorAll(MATH)) {
+    if (m.parentElement?.closest(MATH)) continue
+    m.replaceWith(copy.ownerDocument.createTextNode('（公式）'))
+  }
+  return tidy(copy.textContent ?? '')
+}
+
+interface Block {
+  /** 用來對回原頁面的文字（原樣） */
+  raw: string
+  /** 唸／送給 AI 的文字 */
+  text: string
+  kind: 'text' | 'code' | 'table'
+}
+
+/** 正文的區塊：一般段落取最內層；程式碼、表格整塊一個 */
+function contentBlocks(root: ParentNode, keep: (el: Element) => boolean = () => true): Block[] {
+  const out: Block[] = []
+  for (const el of root.querySelectorAll(`${BLOCK}, ${UNIT}`)) {
+    if (!keep(el)) continue
+    const unit = el.matches(UNIT)
+    if (unit) {
+      if (el.parentElement?.closest(UNIT)) continue
+      const kind = el.matches('pre') ? 'code' : 'table'
+      const raw = tidy(el.textContent ?? '')
+      const text =
+        kind === 'table'
+          ? [...el.querySelectorAll('tr')].map((tr) => [...tr.children].map((c) => tidy(c.textContent ?? '')).join(' | ')).join('\n')
+          : (el.textContent ?? '').trim()
+      out.push({ raw, text: text.slice(0, MAX_UNIT_CHARS), kind })
+      continue
+    }
+    if (el.closest(UNIT) || el.querySelector(BLOCK)) continue
+    const raw = tidy(el.textContent ?? '')
+    if (isNoise(raw)) continue
+    out.push({ raw, text: spokenText(el), kind: 'text' })
+  }
+  return out
+}
 const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'IFRAME', 'CANVAS', 'VIDEO', 'AUDIO', 'SELECT', 'TEXTAREA'])
 const STYLE_ID = 'teachme-highlight-style'
 const HL_ATTR = 'data-teachme-hl'
@@ -43,11 +111,6 @@ function waitStable(): Promise<void> {
     }
     tick()
   })
-}
-
-/** 只留最內層的區塊（不含其他區塊的那些），避免 blockquote 和裡面的 p 重複 */
-function leafBlocks(root: ParentNode): Element[] {
-  return [...root.querySelectorAll(BLOCK)].filter((el) => !el.querySelector(BLOCK))
 }
 
 const visible = (el: Element) => el.getClientRects().length > 0
@@ -116,27 +179,27 @@ function findImages(articleHtml: string | null, fallback: boolean): HTMLImageEle
 function extract(): WebExtract {
   const clone = document.cloneNode(true) as Document
   const article = new Readability(clone, { charThreshold: 300 }).parse()
-  let blocks: string[] = []
+  let blocks: Block[] = []
   let fallback = false
   if (article?.content) {
     const doc = new DOMParser().parseFromString(article.content, 'text/html')
-    blocks = leafBlocks(doc.body).map((el) => tidy(el.textContent ?? ''))
+    blocks = contentBlocks(doc.body)
   }
-  if (blocks.filter((b) => b.length > 1).length < 3) {
+  if (blocks.filter((b) => b.raw.length > 1).length < 3) {
     // 找不到正文：改用整頁看得到的段落（略過導覽列、頁尾這些）
     fallback = true
-    blocks = leafBlocks(document.body)
-      .filter((el) => visible(el) && !el.closest('nav, header, footer, aside, [role="navigation"], [aria-hidden="true"]'))
-      .map((el) => tidy(el.textContent ?? ''))
-      .filter((t) => t.length >= 15)
+    blocks = contentBlocks(
+      document.body,
+      (el) => visible(el) && !el.closest('nav, header, footer, aside, [role="navigation"], [aria-hidden="true"]')
+    ).filter((b) => b.kind !== 'text' || b.raw.length >= 15)
   }
 
   const { els, texts } = collectElements()
   for (const el of document.querySelectorAll(`[${SEG_ATTR}]`)) el.removeAttribute(SEG_ATTR)
-  const segs: { el: Element; text: string }[] = []
+  const segs: { el: Element; text: string; kind: Block['kind'] }[] = []
   let cursor = 0
-  for (const text of blocks) {
-    const key = norm(text)
+  for (const b of blocks) {
+    const key = norm(b.raw)
     if (key.length < 2) continue
     const i = findElement(els, texts, key, cursor)
     if (i < 0) continue
@@ -144,17 +207,17 @@ function extract(): WebExtract {
     const prev = segs[segs.length - 1]
     // 好幾段對到同一個節點（例如用 <br> 分段的 div）：併成一段，高亮才不會重疊
     if (prev && prev.el === el) {
-      if (prev.text.length + text.length < MAX_SEGMENT_CHARS) prev.text += `\n${text}`
+      if (prev.kind === b.kind && prev.text.length + b.text.length < MAX_SEGMENT_CHARS) prev.text += `\n${b.text}`
       continue
     }
     if (prev && (prev.el.contains(el) || el.contains(prev.el))) continue
-    segs.push({ el, text })
+    segs.push({ el, text: b.text, kind: b.kind })
     cursor = i + 1
   }
 
   // 正文裡的圖：Readability 留下來的 <img> 才算（廣告、頭像、圖示不算），依文件順序插進段落之間
   const figs = findImages(article?.content ?? null, fallback)
-  const all: { el: Element; text: string; img?: HTMLImageElement }[] = [...segs]
+  const all: { el: Element; text: string; kind?: Block['kind']; img?: HTMLImageElement }[] = [...segs]
   for (const img of figs) {
     const at = all.findIndex((s) => !!(img.compareDocumentPosition(s.el) & Node.DOCUMENT_POSITION_FOLLOWING))
     const caption = tidy(img.closest('figure')?.querySelector('figcaption')?.textContent ?? '')
@@ -168,7 +231,7 @@ function extract(): WebExtract {
     const id = s.img ? `w-fig${++f}` : `w-${++n}`
     s.el.setAttribute(SEG_ATTR, id)
     mapped.set(id, { el: s.el, key: s.img ? '' : norm(s.el.textContent ?? '') })
-    if (!s.img) return { id, text: fixCjkChars(s.text) }
+    if (!s.img) return { id, text: fixCjkChars(s.text), ...(s.kind && s.kind !== 'text' ? { kind: s.kind } : {}) }
     return { id, text: fixCjkChars(s.text), figure: { src: s.img.currentSrc || s.img.src, alt: s.text !== '（圖片）' ? `圖片說明：${s.text}` : undefined } }
   })
   return { title: tidy(article?.title || document.title), segments, fallback }

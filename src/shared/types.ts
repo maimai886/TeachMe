@@ -1,3 +1,5 @@
+import type { LessonOptions } from './styles'
+
 // 主程序、preload、畫面共用的型別。
 
 /** 圖在頁面上的位置（比例 0–1，左上角為原點） */
@@ -19,7 +21,7 @@ export interface SegmentFigure {
   alt?: string
 }
 
-/** 原文的一個段落（或一張圖）。來源（PDF、網頁）負責切段，講課引擎只看這個。 */
+/** 原文的一個段落（或一張圖）。來源（PDF、網頁）負責切段，播放引擎只看這個。 */
 export interface Segment {
   /** 在同一份文件裡唯一，例如 PDF 的 `p3-2`（第 3 頁第 2 段）、`p3-fig1`（第 3 頁第 1 張圖） */
   id: string
@@ -27,16 +29,9 @@ export interface Segment {
   /** 給人和 AI 看的位置說明，例如「第 3 頁」 */
   location?: string
   figure?: SegmentFigure
+  /** 程式碼、表格：解說時只講重點，原文朗讀時略過（沒寫就是一般文字） */
+  kind?: 'text' | 'code' | 'table'
 }
-
-/** 講課語氣（換了就重新產生講稿） */
-export type LectureStyle = 'casual' | 'standard' | 'concise' | 'deep'
-export const LECTURE_STYLES: { id: LectureStyle; label: string; hint: string }[] = [
-  { id: 'casual', label: '輕鬆聊天', hint: '像朋友聊天，口氣輕鬆，多用生活例子' },
-  { id: 'standard', label: '標準老師', hint: '清楚有條理的課堂講解' },
-  { id: 'concise', label: '精簡重點', hint: '只講重點，每段一兩句' },
-  { id: 'deep', label: '深入詳解', hint: '講得更細，補充背景和延伸' }
-]
 
 /** 講稿的一段，對應原文一個段落 */
 export interface LectureItem {
@@ -57,8 +52,8 @@ export interface Lecture {
   updatedAt: string
   /** 原文段落的指紋：網頁內容改過、段落對不上時作廢快取（PDF 用檔案雜湊當 key，不需要） */
   fingerprint?: string
-  style: LectureStyle
-  /** 快取的變體：語氣（之後加上 AI 來源和模型）；同一份文件不同變體各存一份 */
+  options: LessonOptions
+  /** 快取的變體：模式、風格、詳細程度、AI 來源和模型；同一份文件不同變體各存一份 */
   variant: string
 }
 
@@ -67,14 +62,17 @@ export interface GenerateRequest {
   title: string
   segments: Segment[]
   fingerprint?: string
-  style: LectureStyle
+  options: LessonOptions
+  /** 從這段開始產生（換設定時從目前的位置先產生，前面的之後再補） */
+  startAt?: string
   /** PDF 有圖的頁面畫成的 JPEG（base64，不含 data: 前綴），key 對應 SegmentFigure.imageKey */
   images?: Record<string, string>
 }
 
 export interface LectureProgress {
   docKey: string
-  style: LectureStyle
+  /** 和 optionsVariant(options) 一樣；畫面用來丟掉別的設定的進度 */
+  optionsKey: string
   lecture: Lecture
   /** 0–1 */
   progress: number
@@ -85,6 +83,9 @@ export interface LectureProgress {
 
 export interface AskRequest {
   title: string
+  /** 回答也用目前的講解風格 */
+  style: string
+  customStyle: string
   question: string
   current: { segment: Segment; item: LectureItem }
   before: Segment[]
@@ -179,7 +180,7 @@ export interface ViewBounds {
 export interface TeachMeApi {
   openFile(): Promise<OpenedFile | null>
   /** 有給 fingerprint 時，指紋不同的快取當作沒有 */
-  loadLecture(docKey: string, style: LectureStyle, fingerprint?: string): Promise<Lecture | null>
+  loadLecture(docKey: string, options: LessonOptions, fingerprint?: string): Promise<Lecture | null>
   generateLecture(req: GenerateRequest): Promise<void>
   cancelGenerate(docKey: string): Promise<void>
   onLectureProgress(cb: (p: LectureProgress) => void): () => void

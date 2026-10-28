@@ -123,7 +123,13 @@ export class WebHost {
       return
     }
     const view = this.ensureView()
+    const current = view.webContents.getURL()
     this.startNav(url)
+    // 同一頁（例如重開同一篇）：瀏覽器不會再觸發載入完成，直接重抓正文
+    if (current && samePage(current, url) && !view.webContents.isLoading()) {
+      void this.extract()
+      return
+    }
     // loadURL 的 promise 在失敗時會 reject；錯誤已經由 did-fail-load 回報
     view.webContents.loadURL(url).catch(() => {})
   }

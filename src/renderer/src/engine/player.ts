@@ -1,4 +1,4 @@
-// 講課引擎：照講稿一句一句唸、同步高亮原文、處理暫停／上一段／下一段／插話提問。
+// 播放引擎：照講稿一句一句唸、同步高亮原文、處理暫停／上一段／下一段／插話提問。
 // 只透過 LessonSource 碰原文，所以 PDF 和之後的網頁來源共用這一份。
 import type { LectureItem } from '@shared/types'
 import type { LessonSource } from '../sources/types'
@@ -85,12 +85,42 @@ export class LessonPlayer {
 
   /** 講稿陸續產生時呼叫；在等下一段的話就接著講 */
   setItems(items: LectureItem[], generating: boolean): void {
+    // 講稿可能從中間先產生、前面的晚點才補進來：用段落 id 記住目前在哪，位置才不會跑掉
+    const curId = this.items[this.state.index]?.sourceId
     this.items = items
     this.generating = generating
+    let index = this.state.index
+    const t = this.resolveTarget()
+    if (t >= 0) index = t
+    else if (!this.target && curId) {
+      const i = items.findIndex((it) => it.sourceId === curId)
+      if (i >= 0) index = i
+    }
+    if (index !== this.state.index) {
+      this.state = { ...this.state, index }
+      this.highlighted = items[index] && this.highlighted >= 0 ? index : this.highlighted
+    }
     if (this.state.status !== 'waiting') return this.set({})
-    if (items[this.state.index]) this.play()
-    // 講稿產生失敗或中斷、這裡又沒東西可講：回到「開始上課」讓使用者重試
+    if (items[this.state.index] && !this.target) this.play()
+    // 講稿產生失敗或中斷、這裡又沒東西可講：回到「開始」讓使用者重試
     else if (!generating) this.set({ status: items.length ? 'finished' : 'idle', sentence: null, word: null })
+    else this.set({})
+  }
+
+  /** 新講稿還沒產生到目前的位置：等它產生到這段（或原文順序上的下一段）再接著播 */
+  private target: { id: string; order: Map<string, number> } | null = null
+
+  /** 目標段落已經有講稿了：回傳它的位置並清掉目標；還沒有就回傳 -1 */
+  private resolveTarget(): number {
+    if (!this.target) return -1
+    const { id, order } = this.target
+    const at = order.get(id) ?? 0
+    const i = this.items.findIndex((it) => (order.get(it.sourceId) ?? 0) >= at)
+    if (i >= 0) this.target = null
+    return i
+  }
+  waitFor(sourceId: string, order: Map<string, number>): void {
+    this.target = { id: sourceId, order }
   }
 
   private units(item: LectureItem): Unit[] {
@@ -116,6 +146,14 @@ export class LessonPlayer {
   }
 
   start(): void {
+    const t = this.resolveTarget()
+    if (t >= 0) this.state = { ...this.state, index: t }
+    if (this.target) {
+      // 等講稿產生到目前的位置
+      this.stop()
+      this.set({ status: 'waiting', sentence: null, word: null })
+      return
+    }
     this.goTo(this.state.index)
     this.play()
   }
@@ -165,7 +203,7 @@ export class LessonPlayer {
     this.set({ status: 'paused', word: null })
   }
 
-  /** 繼續上課：從目前這句開頭重唸；回答中按繼續會跳過剩下的答案 */
+  /** 繼續播放：從目前這句開頭重唸；回答中按繼續會跳過剩下的答案 */
   resume(): void {
     this.stop()
     this.set({ answerWord: null })
@@ -214,12 +252,25 @@ export class LessonPlayer {
     if (index !== this.state.index) this.moveTo(index)
   }
 
+  /** 換了講稿（模式、風格）後回到同一個位置：找同一段，沒有就找原文順序上最近的下一段 */
+  seekToSource(sourceId: string, order: Map<string, number>): void {
+    let i = this.items.findIndex((it) => it.sourceId === sourceId)
+    if (i < 0) {
+      const at = order.get(sourceId) ?? 0
+      i = this.items.findIndex((it) => (order.get(it.sourceId) ?? 0) >= at)
+    }
+    if (i > 0) this.moveTo(i)
+  }
+
   jumpTo(sourceId: string): void {
     const i = this.items.findIndex((it) => it.sourceId === sourceId)
     if (i >= 0) this.moveTo(i)
   }
 
-  /** 暫停中提問：問 AI、把答案唸出來，唸完回到原處繼續上課 */
+  /** 暫停中提問：問 AI、把答案唸出來，唸完回到原處繼續播放 */
+  /** 提問的回答也用目前的講解風格 */
+  askStyle = { style: 'plain', customStyle: '' }
+
   async ask(question: string, title: string): Promise<void> {
     const q = question.trim()
     const item = this.items[this.state.index]
@@ -234,6 +285,7 @@ export class LessonPlayer {
     try {
       answer = await window.teachme.ask({
         title,
+        ...this.askStyle,
         question: q,
         current: { segment: segs[at], item },
         before: segs.slice(Math.max(0, at - 3), at),

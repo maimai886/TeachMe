@@ -333,3 +333,27 @@ kbd {
   .key-state.settings, .key-state.env { background: #1f3a28; color: #8fdca4; }
   .test-result.ok { color: #8fdca4; }
 }
+
+/* ---------- 講法切換、補充開關、未設定 AI ---------- */
+.mode-switch { display: inline-flex; padding: 3px; border-radius: 10px; background: var(--surface-2); gap: 2px; flex: none; }
+.mode-switch button {
+  height: 30px; padding: 0 12px; border: none; border-radius: 8px; background: transparent; color: var(--ink-2);
+  font-size: 13px; font-weight: 600; white-space: nowrap;
+}
+.mode-switch button.on { background: var(--surface); color: var(--ink); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12); }
+.custom-style { display: flex; flex-direction: column; gap: 6px; }
+.custom-style textarea {
+  width: 100%; resize: vertical; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line);
+  background: var(--surface); font: inherit; font-size: 13px;
+}
+.custom-style .btn { align-self: flex-end; height: 30px; }
+.toggle { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+.toggle input { margin-top: 3px; accent-color: var(--accent); width: 16px; height: 16px; }
+.toggle span { display: flex; flex-direction: column; gap: 2px; }
+.toggle em { font-style: normal; font-size: 12px; color: var(--muted); }
+.toggle.disabled { opacity: 0.55; cursor: default; }
+.ai-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex: none; margin: 0; }
+.small-btn { height: 28px; padding: 0 10px; font-size: 13px; }
+@media (max-width: 820px) {
+  .mode-switch button { padding: 0 8px; font-size: 12px; }
+}

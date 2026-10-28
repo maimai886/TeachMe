@@ -65,14 +65,43 @@ export class Speaker {
       u.volume = this.volume
       let started = 0
       let boundaries = 0
+      // macOS 的聲音常常只回報前幾個字的 boundary 就停了（實測 45 字的句子只回報 1 次）。
+      // 字幕不能卡住：太久沒收到就照目前的說話速度往前推估
+      let lastIdx = 0
+      let lastAt = 0
+      let reported = -1
+      // 每秒幾個字：實測 1 倍速約 6 字（含標點）。開頭幾個字的 boundary 會偏快，只拿來微調 ±40%
+      const baseCps = 6 * this.rate
+      let cps = baseCps
+      const report = (idx: number, len: number) => {
+        if (my !== this.token || idx <= reported) return
+        reported = idx
+        onBoundary?.(idx, len)
+      }
+      const timer = setInterval(() => {
+        if (!started || my !== this.token) return
+        const now = performance.now()
+        if (now - lastAt < 350) return
+        const est = Math.floor(lastIdx + ((now - lastAt) / 1000) * cps)
+        if (est < say.length - 1) report(est, 1)
+      }, 120)
       u.onstart = () => {
         started = performance.now()
+        lastAt = started
       }
       u.onboundary = (e) => {
         boundaries++
-        if (my === this.token) onBoundary?.(e.charIndex, e.charLength || 1)
+        const now = performance.now()
+        if (e.charIndex > 8 && started) {
+          const measured = (e.charIndex / (now - started)) * 1000
+          cps = Math.min(baseCps * 1.4, Math.max(baseCps * 0.6, measured))
+        }
+        lastIdx = e.charIndex
+        lastAt = now
+        report(e.charIndex, e.charLength || 1)
       }
       const finish = (interrupted: boolean) => {
+        clearInterval(timer)
         if (this.current === u) this.current = null
         if (my !== this.token) return resolve('cancel')
         // 還是目前這句，卻被中斷，或連一個字都沒唸就結束：被前一個 cancel 波及，重唸一次

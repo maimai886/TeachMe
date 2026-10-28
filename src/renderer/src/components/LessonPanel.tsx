@@ -26,7 +26,7 @@ function Highlighted({ text, sentence, word }: { text: string; sentence: Range |
   )
 }
 
-/** 右側（窄視窗時在下方）的卡片：老師正在講的話、補充知識、問答 */
+/** 右側（窄視窗時在下方）的卡片：正在唸的內容、補充知識、問答 */
 export function LessonPanel(props: {
   st: PlayerState
   item: LectureItem | undefined
@@ -53,7 +53,7 @@ export function LessonPanel(props: {
           <p className="q">{st.qa.question}</p>
           <div className="a">
             {st.status === 'asking' ? (
-              <span className="thinking">老師想一下…</span>
+              <span className="thinking">思考中…</span>
             ) : (
               <Highlighted
                 text={st.qa.answer}
@@ -62,14 +62,14 @@ export function LessonPanel(props: {
               />
             )}
           </div>
-          {st.status === 'answering' && <div className="card-foot">唸完會自動回到課文</div>}
+          {st.status === 'answering' && <div className="card-foot">唸完會自動回到原本的位置</div>}
         </section>
       )}
 
       {item && st.status !== 'idle' ? (
         <>
           <section className={`card script-card ${st.part === 'script' ? 'active' : ''}`}>
-            <div className="card-label">老師正在講</div>
+            <div className="card-label">正在講</div>
             <p className="script">
               <Highlighted
                 text={item.script}
@@ -93,8 +93,8 @@ export function LessonPanel(props: {
         </>
       ) : (
         <section className="card empty-card">
-          <div className="card-label">準備上課</div>
-          <p>{props.hint ?? `找到 ${props.segmentCount} 段內容。按下方的 ▶ 開始上課，老師講到哪裡，原文就會亮到哪裡。`}</p>
+          <div className="card-label">準備好了</div>
+          <p>{props.hint ?? `找到 ${props.segmentCount} 段內容。按下方的 ▶ 開始，講到哪裡，原文就會亮到哪裡。`}</p>
           <ul className="tips">
             <li><kbd>空白鍵</kbd> 暫停／繼續</li>
             <li><kbd>←</kbd> <kbd>→</kbd> 上一段／下一段</li>
