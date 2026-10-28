@@ -8,10 +8,13 @@ export interface ModelUsage {
 }
 
 export const USAGE_KEY = 'teachme.usage'
+/** 最近幾次呼叫的明細（校正費用估算用） */
+export const USAGE_LOG_KEY = 'teachme.usageLog'
+const LOG_MAX = 50
 
 let queue = Promise.resolve()
 
-export function recordUsage(model: string, u: Partial<Omit<ModelUsage, 'calls'>>): void {
+export function recordUsage(model: string, u: Partial<Omit<ModelUsage, 'calls'>>, task = ''): void {
   // 串起來寫，同時回來的呼叫才不會互相蓋掉
   queue = queue.then(async () => {
     const all = ((await chrome.storage.local.get(USAGE_KEY))[USAGE_KEY] ?? {}) as Record<string, ModelUsage>
@@ -22,6 +25,8 @@ export function recordUsage(model: string, u: Partial<Omit<ModelUsage, 'calls'>>
     m.cacheRead += u.cacheRead ?? 0
     m.cacheWrite += u.cacheWrite ?? 0
     all[model] = m
-    await chrome.storage.local.set({ [USAGE_KEY]: all })
+    const log = ((await chrome.storage.local.get(USAGE_LOG_KEY))[USAGE_LOG_KEY] ?? []) as unknown[]
+    log.push({ at: new Date().toISOString(), model, task, ...u })
+    await chrome.storage.local.set({ [USAGE_KEY]: all, [USAGE_LOG_KEY]: log.slice(-LOG_MAX) })
   }).catch(() => {})
 }

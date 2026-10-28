@@ -437,6 +437,10 @@ export class LessonPlayer {
       current: { segment: seg, item },
       before: all.slice(Math.max(0, at - 3), at).filter((s) => !s.figure),
       after: all.slice(at + 1, at + 3).filter((s) => !s.figure),
+      recent: this.items
+        .slice(Math.max(0, this.state.index - 3), this.state.index)
+        .map((it) => (it.key?.startsWith('fig:') ? `（圖片解說）${it.script}` : it.script))
+        .filter(Boolean),
       history: this.history
     }
     const res = (await chrome.runtime.sendMessage({ bg: 'ask', req })) as { answer?: string; error?: string }

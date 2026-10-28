@@ -47,7 +47,7 @@ export function anthropicProvider(apiKey: string): Provider {
           output: msg.usage.output_tokens,
           cacheRead: msg.usage.cache_read_input_tokens ?? 0,
           cacheWrite: msg.usage.cache_creation_input_tokens ?? 0
-        })
+        }, req.system.slice(0, 12))
         if (msg.stop_reason === 'refusal') throw new Error('Claude 拒絕回應這個請求')
         if (msg.stop_reason === 'max_tokens') throw new Error('回應太長被截斷（max_tokens）')
         return msg.content

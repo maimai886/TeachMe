@@ -154,6 +154,8 @@ export interface AskRequest {
   current: { segment: Segment; item: LectureItem }
   before: Segment[]
   after: Segment[]
+  /** 剛剛唸過的講解（包含圖片解說：圖裡的字原文沒有，問圖的問題要靠這個） */
+  recent?: string[]
   history: { question: string; answer: string }[]
 }
 

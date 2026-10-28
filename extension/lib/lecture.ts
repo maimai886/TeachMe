@@ -309,7 +309,7 @@ export async function explainImages(opts: {
 const ASK_SYSTEM = `使用者正在聽一份文件，按了暫停問一個問題。根據目前的段落和前後文回答。
 - 用繁體中文（台灣用語）、口語；答案會被唸出來，所以不要 Markdown、條列符號、表情符號、網址。
 - 簡短：通常 2 到 5 句，最多 200 字。直接回答，不寒暄。
-- 原文沒提到的可以用一般知識回答，但要說清楚那是補充；不知道就說不確定。
+- 圖片裡的內容看「剛剛唸過的講解」裡的圖片解說；原文和講解都沒提到的可以用一般知識回答，但要說清楚那是補充；不知道就說不確定。
 - 口吻照下面的說明。`
 
 export async function answerQuestion(llm: ResolvedTask | null, fake: boolean, req: AskRequest): Promise<string> {
@@ -318,6 +318,7 @@ export async function answerQuestion(llm: ResolvedTask | null, fake: boolean, re
   const ctx = [
     `文件標題：${req.title}`,
     req.before.length ? `前文：\n${req.before.map(plain).join('\n\n')}` : '',
+    req.recent?.length ? `剛剛唸過的講解（包含圖片解說）：\n${req.recent.join('\n')}` : '',
     `目前段落：\n${plain(req.current.segment)}`,
     req.current.item.script !== req.current.segment.text ? `剛剛唸的解說：${req.current.item.script}` : '',
     req.current.item.extra ? `補充：${req.current.item.extra}` : '',

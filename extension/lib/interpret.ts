@@ -83,31 +83,63 @@ const PRICES: Record<string, [number, number]> = {
   'claude-haiku-5-5': [0.1, 0.5]
 }
 
-/** 按「開始解讀」之前顯示：要送出的字數、圖片張數、大約費用 */
+/**
+ * 估算用的 token 數，2026-10-28 用真的 Claude 在 hello-agents 第二章（19,822 字、12 張圖）量的：
+ * - 開場和重點：輸入約 1.65 token／字（原文加分句標記）＋提示詞，輸出約 1,000～3,000
+ * - 逐段解說：每批輸入約 2 token／字（分句標記、前文、提示詞、JSON 格式說明），
+ *   輸出約 1.9 token／字（Sonnet 5.5，含思考；Haiku 5.5 思考多，約 2.5 倍）
+ * - 圖片：每張輸入約 1,750、輸出約 200
+ * 寧可估高：再乘 1.2 的保險係數。
+ */
+const EST = {
+  summaryInPerChar: 1.7,
+  summaryInFixed: 1500,
+  summaryOut: 3000,
+  paraInPerChar: 2.0,
+  paraInPerChunk: 1500,
+  paraOutPerChar: 1.9,
+  imageIn: 2000,
+  imageOut: 300,
+  margin: 1.2
+}
+const DETAIL_OUT: Record<string, number> = { short: 0.6, standard: 1, detailed: 1.5 }
+/** 思考比較多的模型，輸出 token 要再乘上去 */
+const thinkingFactor = (model: string) => (/haiku/.test(model) ? 2.5 : 1)
+
+/** 按「開始解讀」之前顯示：要送出的字數、圖片張數、大約費用（寧可估高） */
 export async function estimate(req: InterpretRequest): Promise<CostEstimate> {
   const { script, compatBaseUrl } = await getLlmConfig()
   const { complete } = await loadInterpretation(req)
   const todo = req.scopes.filter((s) => !complete.includes(s))
   let chars = 0
   let images = 0
+  let inTokens = 0
   let outTokens = 0
+  const think = thinkingFactor(script.model)
   for (const scope of todo) {
     const segs = segsFor(scope, req)
     if (scope === 'images') {
-      images += Math.min(segs.length, MAX_IMAGES_PER_DOC)
-      outTokens += segs.length * 250
+      const n = Math.min(segs.length, MAX_IMAGES_PER_DOC)
+      images += n
+      inTokens += n * EST.imageIn
+      outTokens += n * EST.imageOut * think
       continue
     }
     const n = segs.reduce((a, s) => a + s.text.length, 0)
-    chars += scope === 'summary' ? Math.min(n, 40000) : n
-    outTokens += scope === 'summary' ? 600 : Math.round(n * (req.options.detail === 'short' ? 0.4 : req.options.detail === 'detailed' ? 1.2 : 0.7))
+    // 字數顯示原文有多少字（開場和逐段讀的是同一份原文，不重複算）
+    chars = Math.max(chars, n)
+    if (scope === 'summary') {
+      inTokens += Math.min(n, 40000) * EST.summaryInPerChar + EST.summaryInFixed
+      outTokens += EST.summaryOut
+      continue
+    }
+    inTokens += n * EST.paraInPerChar + chunkText(segs).length * EST.paraInPerChunk
+    outTokens += n * EST.paraOutPerChar * (DETAIL_OUT[req.options.detail] ?? 1) * think
   }
   const fake = await isFakeLlm()
   const local = script.provider === 'compat' && /localhost|127\.0\.0\.1/.test(compatBaseUrl)
-  // 中文大約一個字一個 token；每張 1568 px 的圖約 1,600 token；每批還有提示詞
-  const inTokens = chars * 1.1 + images * 1600 + 900 * Math.max(1, Math.ceil(chars / 5000))
   const price = script.provider === 'anthropic' ? PRICES[script.model] : undefined
-  const usd = fake || local ? 0 : price ? (inTokens * price[0] + outTokens * price[1]) / 1e6 : null
+  const usd = fake || local ? 0 : price ? ((inTokens * price[0] + outTokens * price[1]) / 1e6) * EST.margin : null
   return { chars, images, usd, model: fake ? '測試模式' : script.model, cached: complete }
 }
 
