@@ -5,7 +5,7 @@ import { pageKey } from '@shared/url'
 import type { LessonSource } from './types'
 
 /** 網頁切段規則改了就加一 */
-export const WEB_SEGMENTER_VERSION = 1
+export const WEB_SEGMENTER_VERSION = 2
 
 async function sha256(text: string): Promise<string> {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))

@@ -4,6 +4,7 @@
 import { ipcRenderer } from 'electron'
 import { Readability } from '@mozilla/readability'
 import type { Segment, WebExtract } from '@shared/types'
+import { fixCjkChars } from '@shared/text'
 
 const BLOCK = 'p, li, h1, h2, h3, h4, h5, h6, blockquote, pre, figcaption, dd, dt, td, th'
 const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'IFRAME', 'CANVAS', 'VIDEO', 'AUDIO', 'SELECT', 'TEXTAREA'])
@@ -127,7 +128,7 @@ function extract(): WebExtract {
     const id = `w-${idx + 1}`
     s.el.setAttribute(SEG_ATTR, id)
     mapped.set(id, { el: s.el, key: norm(s.el.textContent ?? '') })
-    return { id, text: s.text }
+    return { id, text: fixCjkChars(s.text) }
   })
   return { title: tidy(article?.title || document.title), segments, fallback }
 }

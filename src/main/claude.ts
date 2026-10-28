@@ -1,6 +1,7 @@
 // 呼叫 Claude：產生講稿（Sonnet 5.5，分批、結構化輸出）和回答插話提問（Haiku 5.5）。
 import Anthropic from '@anthropic-ai/sdk'
 import type { AskRequest, LectureItem, Segment } from '@shared/types'
+import { fixCjkChars } from '@shared/text'
 import { FAKE_LLM } from './store'
 
 export const SCRIPT_MODEL = 'claude-sonnet-5-5'
@@ -101,7 +102,9 @@ export async function generateChunk(opts: {
     .join('')
   const parsed = JSON.parse(text) as { items: LectureItem[] }
   const valid = new Set(opts.chunk.map((s) => s.id))
-  return parsed.items.filter((it) => valid.has(it.sourceId) && it.script.trim())
+  return parsed.items
+    .filter((it) => valid.has(it.sourceId) && it.script.trim())
+    .map((it) => ({ ...it, script: fixCjkChars(it.script), extra: fixCjkChars(it.extra) }))
 }
 
 /** 把 SDK 的錯誤轉成給人看的中文 */
@@ -154,12 +157,23 @@ export async function answerQuestion(apiKey: string, req: AskRequest): Promise<s
     .trim()
 }
 
-/** 測試模式的假講稿：每段一筆，唸段落開頭；每三段附一句補充 */
+/** 測試模式的假講稿：每段一筆，唸段落的前一兩句（完整的句子，不從中間切斷）；每三段附一句補充 */
 async function fakeChunk(chunk: Segment[]): Promise<LectureItem[]> {
   await new Promise((r) => setTimeout(r, 400))
   return chunk.map((s, i) => ({
     sourceId: s.id,
-    script: `這一段在講：${s.text.slice(0, 40)}。`,
+    script: firstSentences(s.text, 80),
     extra: i % 3 === 2 ? '這是測試模式的補充說明。' : ''
   }))
+}
+
+/** 取開頭幾個完整的句子，總長盡量不超過 max（第一句太長就整句保留） */
+function firstSentences(text: string, max: number): string {
+  const parts = text.match(/[^。！？!?；;]+[。！？!?；;]*/g) ?? [text]
+  let out = ''
+  for (const p of parts) {
+    if (out && out.length + p.length > max) break
+    out += p
+  }
+  return out.trim()
 }

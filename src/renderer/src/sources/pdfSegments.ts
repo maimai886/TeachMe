@@ -1,8 +1,9 @@
 // 把 pdf.js 一頁的文字項目切成段落。只看座標和字級，不懂語意：標題、頁碼這類雜訊交給 Claude 略過。
 import type { Segment } from '@shared/types'
+import { fixCjkChars } from '@shared/text'
 
 /** 切段規則改了就加一，舊快取會自動作廢（docKey 會變） */
-export const SEGMENTER_VERSION = 1
+export const SEGMENTER_VERSION = 2
 
 export interface PdfTextItem {
   str: string
@@ -87,7 +88,7 @@ export function segmentPage(items: PdfTextItem[], page: number): { segments: Seg
   const segments: Segment[] = []
   const itemSeg = new Array<number>(items.length).fill(-1)
   for (const p of paras) {
-    const text = p.text.replace(/\s+/g, ' ').trim()
+    const text = fixCjkChars(p.text.replace(/\s+/g, ' ').trim())
     if (!text || /^\d{1,4}$/.test(text)) continue // 空段、單獨的頁碼
     const idx = segments.length
     segments.push({ id: `p${page}-${idx + 1}`, text, location: `第 ${page} 頁` })
