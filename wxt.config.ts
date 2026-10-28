@@ -3,6 +3,7 @@ import { defineConfig } from 'wxt'
 // TeachMe Chrome 擴充（Manifest V3）。原始碼在 extension/，建置到 dist/（在 Chrome「載入未封裝項目」選這個資料夾）
 export default defineConfig({
   srcDir: 'extension',
+  publicDir: 'extension/public',
   outDir: 'dist',
   outDirTemplate: '',
   modules: ['@wxt-dev/module-react'],

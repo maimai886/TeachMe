@@ -160,13 +160,14 @@ export async function interpret(req: InterpretRequest, report: (p: InterpretProg
           const { notes, imagesDropped } = await explainImages({ llm, fake, title: req.title, figures: batch, context, images, options: req.options, signal })
           if (imagesDropped) notice = `「${llm?.task.model}」不能看圖，圖片解析略過了（換一個能看圖的模型就可以）`
           entry.result.images = [...(entry.result.images ?? []), ...notes].sort((a, b) => (order.get(a.sourceId) ?? 0) - (order.get(b.sourceId) ?? 0))
-          for (const s of batch) covered.add(s.id)
+          // PDF 的頁面畫面沒傳來就不算做過（下次再補）；網頁的圖下載失敗就算了，不要每次重試
+          for (const s of batch) if (!s.figure?.imageKey || req.images?.[s.figure.imageKey]) covered.add(s.id)
           entry.covered = [...covered]
           entry.complete = covered.size >= segs.length
           await save()
           report({ docKey: req.docKey, scope, progress: covered.size / Math.max(1, segs.length), result, done: entry.complete, notice })
         }
-        if (!todo.length || entry.complete) {
+        if (!todo.length || covered.size >= segs.length) {
           entry.complete = true
           await save()
           report({ docKey: req.docKey, scope, progress: 1, result, done: true, notice })

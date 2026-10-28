@@ -54,7 +54,7 @@ function scrollIntoViewIfNeeded(rect: DOMRect, force: boolean): void {
   window.scrollBy({ top: rect.top - innerHeight * 0.35, behavior: 'smooth' })
 }
 
-function highlight(cmd: HighlightCmd): void {
+export function highlight(cmd: HighlightCmd): void {
   ensureStyle()
   if (!cmd.segId) {
     clearAll()
@@ -88,7 +88,7 @@ function highlight(cmd: HighlightCmd): void {
   }
 }
 
-function tagSegments(): void {
+export function tagSegments(): void {
   for (const el of document.querySelectorAll(`[${SEG_ATTR}]`)) el.removeAttribute(SEG_ATTR)
   for (const [id, m] of mapped) m.el.setAttribute(SEG_ATTR, id)
 }

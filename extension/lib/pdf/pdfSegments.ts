@@ -1,10 +1,11 @@
-// 把 pdf.js 一頁的文字項目切成段落。只看座標和字級，不懂語意：標題、頁碼這類雜訊交給 Claude 略過。
+// 把 pdf.js 一頁的文字項目切成段落，同時記住段落裡每個字來自哪個文字項目的第幾個字
+// （高亮時用 pdf.js 文字層的 span 位置畫）。只看座標和字級，不懂語意：標題、頁碼這類雜訊交給 AI 或原文朗讀的過濾。
 import type { Segment } from '../shared/types'
 import { fixCjkChars } from '../shared/text'
 import { clausesOf } from '../shared/sentences'
 
-/** 切段規則改了就加一，舊快取會自動作廢（docKey 會變） */
-export const SEGMENTER_VERSION = 3
+/** 切段規則改了就加一，舊快取會自動作廢 */
+export const SEGMENTER_VERSION = 4
 
 export interface PdfTextItem {
   str: string
@@ -13,42 +14,73 @@ export interface PdfTextItem {
   hasEOL: boolean
 }
 
+/** 段落裡第 i 個字：第幾個文字項目的第幾個字 */
+export interface ItemPos {
+  item: number
+  off: number
+}
+
+interface Ch {
+  c: string
+  p: ItemPos
+}
+
 interface Line {
+  chars: Ch[]
   items: number[]
-  text: string
   y: number
   h: number
+  x: number
   eol: boolean
 }
 
 const CJK = /[⺀-鿿豈-﫿＀-￯　-〿]/
 const MAX_PARA_CHARS = 1000
 
-function joinText(a: string, b: string): string {
-  if (!a) return b
-  if (!b) return a
-  const last = a[a.length - 1]
-  const first = b[0]
-  if (last === '-' && /[a-z]/i.test(a[a.length - 2] ?? '')) return a.slice(0, -1) + b
-  if (CJK.test(last) || CJK.test(first) || /\s/.test(last) || /\s/.test(first)) return a + b
-  return `${a} ${b}`
+export interface PageSegments {
+  segments: Segment[]
+  /** 每個段落的字位置表（和 segments 同順序） */
+  maps: ItemPos[][]
+  /** 每個文字項目屬於哪一段（-1：不屬於） */
+  itemSeg: number[]
+  /** 每段第一行的 y、最左邊的 x（PDF 座標） */
+  tops: number[]
+  lefts: number[]
 }
 
-/**
- * @param items 這一頁有 str 的文字項目（順序要和 pdf.js TextLayer 的 textDivs 一致）
- * @returns segments、每個項目屬於哪一段（-1 表示不屬於任何段落）、每段第一行的 y（PDF 座標，往上增加）和最左邊的 x
- */
-export function segmentPage(
-  items: PdfTextItem[],
-  page: number
-): { segments: Segment[]; itemSeg: number[]; tops: number[]; lefts: number[] } {
+/** 兩行接起來：英文斷字的連字號拿掉；中日韓字之間直接接；其他補一個空白 */
+function joinLines(a: Ch[], b: Ch[]): Ch[] {
+  if (!a.length) return b
+  if (!b.length) return a
+  const last = a[a.length - 1].c
+  const first = b[0].c
+  if (last === '-' && /[a-z]/i.test(a[a.length - 2]?.c ?? '')) return [...a.slice(0, -1), ...b]
+  if (CJK.test(last) || CJK.test(first) || /\s/.test(last) || /\s/.test(first)) return [...a, ...b]
+  return [...a, { c: ' ', p: a[a.length - 1].p }, ...b]
+}
+
+/** 連續空白變一個、去頭尾 */
+function tidy(chars: Ch[]): Ch[] {
+  const out: Ch[] = []
+  for (const ch of chars) {
+    const ws = /\s/.test(ch.c)
+    if (ws && (!out.length || out[out.length - 1].c === ' ')) continue
+    out.push(ws ? { c: ' ', p: ch.p } : ch)
+  }
+  while (out.length && out[out.length - 1].c === ' ') out.pop()
+  return out
+}
+
+export function segmentPage(items: PdfTextItem[], page: number): PageSegments {
   const lines: Line[] = []
   let cur: Line | null = null
   items.forEach((it, i) => {
     const y = it.transform[5]
     const h = Math.abs(it.height) || Math.hypot(it.transform[2], it.transform[3]) || 10
+    const chars = [...it.str].map((c, off) => ({ c, p: { item: i, off } }))
     if (!it.str.trim()) {
       if (cur) {
+        cur.chars.push(...chars)
         cur.items.push(i)
         if (it.hasEOL) cur.eol = true
       }
@@ -56,52 +88,48 @@ export function segmentPage(
     }
     const newLine = !cur || cur.eol || Math.abs(y - cur.y) > Math.max(h, cur.h) * 0.5
     if (newLine) {
-      cur = { items: [i], text: it.str, y, h, eol: false }
+      cur = { chars, items: [i], y, h, x: it.transform[4], eol: false }
       lines.push(cur)
     } else {
+      cur!.chars.push(...chars)
       cur!.items.push(i)
-      cur!.text += it.str
       cur!.h = Math.max(cur!.h, h)
     }
     if (it.hasEOL) cur!.eol = true
   })
 
-  const paras: { items: number[]; text: string; y: number }[] = []
-  let para: { items: number[]; text: string; y: number } | null = null
+  const paras: { chars: Ch[]; items: number[]; y: number; x: number }[] = []
+  let para: { chars: Ch[]; items: number[]; y: number; x: number } | null = null
   let prev: Line | null = null
   for (const line of lines) {
     let start = !para || !prev
     if (!start && prev && para) {
       const lh = Math.max(prev.h, line.h)
-      const gap = prev.y - line.y // PDF 的 y 往上增加；下一行在下面時 gap 為正
-      start =
-        gap < -lh * 0.5 || // 往上跳：換欄或另一個區塊
-        gap > lh * 1.8 || // 行距明顯變大：段落間空行
-        Math.abs(line.h - prev.h) > lh * 0.25 || // 字級改變：標題和內文分開
-        para.text.length > MAX_PARA_CHARS
+      const gap = prev.y - line.y
+      start = gap < -lh * 0.5 || gap > lh * 1.8 || Math.abs(line.h - prev.h) > lh * 0.25 || para.chars.length > MAX_PARA_CHARS
     }
     if (start) {
-      para = { items: [], text: '', y: line.y }
+      para = { chars: [], items: [], y: line.y, x: line.x }
       paras.push(para)
     }
     para!.items.push(...line.items)
-    para!.text = joinText(para!.text, line.text.trim())
+    para!.chars = joinLines(tidy(para!.chars), tidy(line.chars))
+    para!.x = Math.min(para!.x, line.x)
     prev = line
   }
 
-  const segments: Segment[] = []
-  const tops: number[] = []
-  const lefts: number[] = []
-  const itemSeg = new Array<number>(items.length).fill(-1)
+  const out: PageSegments = { segments: [], maps: [], itemSeg: new Array<number>(items.length).fill(-1), tops: [], lefts: [] }
   for (const p of paras) {
-    const text = fixCjkChars(p.text.replace(/\s+/g, ' ').trim())
-    if (!text || /^\d{1,4}$/.test(text)) continue // 空段、單獨的頁碼
-    const idx = segments.length
+    const chars = tidy(p.chars)
+    const text = fixCjkChars(chars.map((c) => c.c).join(''))
+    if (!text || /^\d{1,4}$/.test(text)) continue
+    const idx = out.segments.length
     const id = `p${page}-${idx + 1}`
-    segments.push({ id, text, location: `第 ${page} 頁`, clauses: clausesOf(text, id) })
-    tops.push(p.y)
-    lefts.push(Math.min(...p.items.map((i) => items[i].transform[4])))
-    for (const i of p.items) itemSeg[i] = idx
+    out.segments.push({ id, text, location: `第 ${page} 頁`, clauses: clausesOf(text, id) })
+    out.maps.push(chars.map((c) => c.p))
+    out.tops.push(p.y)
+    out.lefts.push(p.x)
+    for (const i of p.items) out.itemSeg[i] = idx
   }
-  return { segments, itemSeg, tops, lefts }
+  return out
 }

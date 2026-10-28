@@ -31,7 +31,7 @@ const fixedTab = Number(new URLSearchParams(location.search).get('tabId')) || nu
 export default function App() {
   const [tab, setTab] = useState<{ id: number; url?: string } | null>(null)
   const [page, setPage] = useState<PageContent | null>(null)
-  const [pageState, setPageState] = useState<'loading' | 'ready' | 'unsupported' | 'error'>('loading')
+  const [pageState, setPageState] = useState<'loading' | 'ready' | 'unsupported' | 'error' | 'pdf'>('loading')
   const [pageError, setPageError] = useState<string | null>(null)
   const [prefs, setPrefs] = useState<PlaybackPrefs>(DEFAULT_PREFS)
   const prefsRef = useRef(prefs)
@@ -71,14 +71,25 @@ export default function App() {
       if (t?.id) setTab({ id: t.id, url: t.url })
     }
     void pick()
-    if (fixedTab) return
+    // 控制中的分頁換了網址（例如 PDF 改用 TeachMe 開啟）；沒有指定分頁時，也跟著切換到使用者正在看的分頁
     const onActivated = (info: { tabId: number }) => void chrome.tabs.get(info.tabId).then((t) => setTab({ id: info.tabId, url: t.url }))
     const onUpdated = (id: number, info: { status?: string }, t: chrome.tabs.Tab) => {
-      if (id === tabRef.current?.id && info.status === 'complete') setTab({ id, url: t.url })
+      // 檢視頁開好檔案時自己會通知（page-changed），這裡不重複載入
+      if (id === tabRef.current?.id && info.status === 'complete' && !isViewerUrl(t.url)) setTab({ id, url: t.url })
     }
-    chrome.tabs.onActivated.addListener(onActivated)
+    // 離開 Chrome 內建的 PDF 檢視器時，Chrome 會換掉整個分頁（分頁 id 會變）
+    const onReplaced = (added: number, removed: number) => {
+      if (removed !== tabRef.current?.id) return
+      void chrome.tabs.get(added).then((t) => {
+        tabRef.current = { id: added, url: t.url }
+        setTab({ id: added, url: t.url })
+      })
+    }
+    if (!fixedTab) chrome.tabs.onActivated.addListener(onActivated)
     chrome.tabs.onUpdated.addListener(onUpdated)
+    chrome.tabs.onReplaced.addListener(onReplaced)
     return () => {
+      chrome.tabs.onReplaced.removeListener(onReplaced)
       chrome.tabs.onActivated.removeListener(onActivated)
       chrome.tabs.onUpdated.removeListener(onUpdated)
     }
@@ -103,6 +114,8 @@ export default function App() {
     setNotice(null)
     setPageError(null)
     if (!t.url || (!/^(https?|file):/.test(t.url) && !isViewerUrl(t.url))) return setPageState('unsupported')
+    // Chrome 內建的 PDF 檢視器裡讀不到文字：請使用者用 TeachMe 開啟
+    if (/\.pdf(\?|#|$)/i.test(t.url) && !isViewerUrl(t.url)) return setPageState('pdf')
     setPageState('loading')
     const r = await toPage<ExtractResult>(t.id, t.url, { tm: 'extract' })
     if (!r) {
@@ -131,7 +144,11 @@ export default function App() {
   useEffect(() => {
     const onMsg = (msg: FromPage, sender: chrome.runtime.MessageSender) => {
       if (!msg || !('tm' in msg) || sender.tab?.id !== tabRef.current?.id) return
-      if (msg.tm === 'page-changed') void loadPage({ id: tabRef.current!.id, url: msg.url })
+      if (msg.tm === 'page-changed') {
+        const t = { id: tabRef.current!.id, url: msg.url }
+        tabRef.current = t
+        setTab(t)
+      }
       else if (msg.tm === 'jump') playerRef.current?.jumpTo(msg.segId, msg.offset)
       else if (msg.tm === 'toggle') playerRef.current?.toggle()
     }
@@ -344,18 +361,18 @@ export default function App() {
             </button>
           </div>
         )}
+        {pageState === 'pdf' && tab && (
+          <div className="empty-state">
+            <p>這是 PDF。用 TeachMe 開啟後，就能照原版面朗讀、高亮和解讀。</p>
+            <button className="btn primary" onClick={() => void chrome.runtime.sendMessage({ bg: 'openViewer', src: tab.url, tabId: tab.id })}>
+              用 TeachMe 開啟
+            </button>
+          </div>
+        )}
         {pageState === 'loading' && <div className="empty-state"><div className="spinner" /> 正在讀這一頁…</div>}
         {pageState === 'error' && <div className="banner error">{pageError}</div>}
         {page && (
           <>
-            {tab?.url && /\.pdf(\?|#|$)/i.test(tab.url) && !isViewerUrl(tab.url) && (
-              <div className="banner notice">
-                這是 PDF。
-                <button className="link" onClick={() => void chrome.runtime.sendMessage({ bg: 'openViewer', src: tab.url, tabId: tab.id })}>
-                  用 TeachMe 開啟
-                </button>
-              </div>
-            )}
             {noAi && (
               <div className="banner warn ai-banner">
                 <span>未設定 AI，目前逐字朗讀原文</span>
