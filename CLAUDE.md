@@ -15,7 +15,7 @@ Chrome 擴充（Manifest V3）：把網頁、PDF、Word 用語音講出來。白
 | `entrypoints/viewer/` → `lib/pdf/` | 檔案檢視頁（一樣用 host 放小播放列／側邊欄）：PDF（pdf.js、`pdfSegments.ts` 字位置對到文字層 span、`pdfFigures.ts` 找圖）、DOCX（mammoth，沿用網頁的 textmap 和高亮） |
 | `entrypoints/mic/` | 一次性麥克風授權頁（iframe 不能跳授權視窗；授權屬於擴充的 origin，所有網站共用） |
 | `lib/messages.ts` | 面板 ↔ 頁面的訊息；檢視頁是擴充頁面，走 runtime 廣播加 `target` 分頁 id |
-| `lib/interpret.ts`、`lib/lecture.ts` | 解讀範圍（全頁重點／逐段解說／圖片解析／選取部分），各有固定 JSON schema；逐段解說每句講稿引用原文分句 id；快取 key＝頁面＋範圍＋風格＋詳細程度＋模型，可中途停止、下次接著做 |
+| `lib/interpret.ts`、`lib/lecture.ts`、`lib/shared/playlist.ts` | 使用者選的範圍（Coverage）：全頁解讀（預設，開場＋逐段＋圖片在原位＋收尾，一份從頭播到尾的講稿）／只解讀選取的部分／只解析圖片；內部分成 summary／paragraphs／images／selection 各自快取、各有固定 JSON schema；每句講稿引用原文分句 id；舊版沒有開場講稿的重點快取視為沒解讀過；快取 key＝頁面＋範圍＋風格＋詳細程度＋模型，可中途停止、下次接著做 |
 | `lib/llm/` | AI 來源（Claude 用 `dangerouslyAllowBrowser`、OpenAI、Gemini、OpenAI 相容），JSON 退回、不能看圖、錯誤訊息（含 Ollama 要設 `OLLAMA_ORIGINS`） |
 | `lib/store.ts` | 設定和金鑰：`chrome.storage.local`；解讀結果：IndexedDB |
 | `lib/engine/` | `player.ts`（整句送進語音、分句和字只用來高亮、暫停從分句開頭接著唸、點擊跳段、解讀中等待）、`speech.ts`（chrome.tts；有 word 事件就精準對位，沒有就用字的權重＋每個聲音自我校正的速率推算）、`original.ts`（原文朗讀，字數不變）、`prefs.ts` |

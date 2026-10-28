@@ -1,9 +1,10 @@
 // 解讀的提示詞和流程。每個範圍有自己固定的 JSON 格式：
-// - 全頁重點：{ points[], conclusion }
+// - 全頁講稿的開場和重點：{ intro[{ text, refs[] }], points[], conclusion, outro[{ text, refs[] }] }
+//   （逐段解說和圖片解說接在開場後面，shared/playlist.ts 組成從頭播到尾的清單）
 // - 逐段解說（和「只解讀選取的部分」）：每段 { sourceId, sentences[{ text, refs[] }], extra }，refs 只能引用原文分句 id
 // - 圖片解析：每張圖 { sourceId, title, explanation }
 // 共同規則不帶人設；口吻只從選到的風格（shared/styles.ts）加進來。
-import type { AskRequest, ImageNote, LectureItem, PageSummary, ScriptSentence, Segment } from './shared/types'
+import type { AskRequest, ImageNote, LectureItem, PageSummary, RawSentence, ScriptSentence, Segment } from './shared/types'
 import { DETAILS, stylePrompt, type LessonOptions } from './shared/styles'
 import { fixCjkChars } from './shared/text'
 import type { PreparedImage } from './images'
@@ -31,10 +32,15 @@ ${COMMON}
 - extra 是補充：原文沒寫、但真的有助理解的背景或例子，1 到 2 句；沒有真的需要就給空字串，大部分段落應該是空的。
 - 每一段要自然接上前一段，聽起來是連續的解說；不要用「這一段」「這段在講」「接下來我們看」「首先」「文章提到」這種固定句型開頭，相鄰幾段的第一句不要同樣的開頭。`
 
-const SUMMARY_SYSTEM = `你的工作是幫一整頁內容整理重點，會被唸出來。
+const SUMMARY_SYSTEM = `你的工作是幫一整頁內容寫全頁講解的開場和收尾。之後會依原文順序逐段講解，所以開場只講全貌，不要逐段細講。聽的人一邊聽一邊看原文，唸到哪一句，原文對應的分句就會亮起來。
+
+輸入格式：每段開頭是 [段落 id]，段落裡的每一小句前面有 ⟨分句 id⟩。
+
 規則：
 ${COMMON}
-- points 是 3 到 7 個重點，每個一到兩句，照重要性排列；conclusion 是一句總結。
+- intro 是開場，3 到 6 句，唸出來的講稿：這頁在講什麼、為什麼值得聽、有哪幾個重點，聽完知道等一下會聽到什麼。每句的 refs 列出這句在講的原文分句 id（只能用輸入裡出現的分句 id，挑最能代表的一兩個；總括全頁的句子 refs 給空陣列）。
+- points 是 3 到 7 個重點，每個一到兩句，照重要性排列（顯示成清單，不會唸）；conclusion 是一句總結。
+- outro 是收尾，1 到 2 句，在逐段講完之後唸：把重點收起來，不要說「謝謝收聽」這類客套話。refs 同上，通常給空陣列。
 - 只根據原文，不要加原文沒有的資訊。`
 
 const IMAGES_SYSTEM = `你的工作是說明頁面上的圖片和圖表，會被唸出來。訊息裡附了每張圖的畫面（PDF 是整頁畫面，會告訴你圖在頁面上的位置），以及圖旁邊的文字。
@@ -67,8 +73,13 @@ const PARAGRAPHS_SCHEMA = {
 }
 const SUMMARY_SCHEMA = {
   type: 'object',
-  properties: { points: { type: 'array', items: { type: 'string' } }, conclusion: { type: 'string' } },
-  required: ['points', 'conclusion'],
+  properties: {
+    intro: { type: 'array', items: sentenceSchema },
+    points: { type: 'array', items: { type: 'string' } },
+    conclusion: { type: 'string' },
+    outro: { type: 'array', items: sentenceSchema }
+  },
+  required: ['intro', 'points', 'conclusion', 'outro'],
   additionalProperties: false
 }
 const IMAGES_SCHEMA = {
@@ -148,6 +159,8 @@ export async function explainParagraphs(opts: {
   chunk: Segment[]
   previous: Segment[]
   isFirst: boolean
+  /** 全頁講解：前面已經有開場介紹過全頁，第一段不要再重複介紹 */
+  afterIntro?: boolean
   options: LessonOptions
   signal: AbortSignal
 }): Promise<LectureItem[]> {
@@ -158,7 +171,7 @@ export async function explainParagraphs(opts: {
     `文件標題：${opts.title}`,
     guideText(opts.options),
     opts.previous.length ? `前文（已經講過，只供參考）：\n${opts.previous.map(plain).join('\n\n')}` : '',
-    `${opts.isFirst ? '這是文件的開頭。' : '這是文件中間的一部分，直接接著前文講。'}請為以下段落產生解說：\n\n${opts.chunk.map(formatWithClauses).join('\n\n')}`
+    `${opts.isFirst ? (opts.afterIntro ? '這是文件的開頭。前面已經有一段開場介紹過全頁在講什麼，直接從第一段講起，不要再介紹全文。' : '這是文件的開頭。') : '這是文件中間的一部分，直接接著前文講。'}請為以下段落產生解說：\n\n${opts.chunk.map(formatWithClauses).join('\n\n')}`
   ]
     .filter(Boolean)
     .join('\n\n')
@@ -189,12 +202,28 @@ export async function summarize(opts: {
 }): Promise<PageSummary> {
   if (opts.fake) {
     await new Promise((r) => setTimeout(r, 400))
-    return { points: opts.segments.slice(0, 3).map((s) => `（測試模式）${s.text.slice(0, 30)}`), conclusion: '（測試模式）這裡會是一句總結。' }
+    const first = opts.segments.find((s) => s.clauses.length)
+    return {
+      intro: [
+        { text: '（測試模式）這裡是全頁講解的開場，說明這頁在講什麼。', refs: [] },
+        { text: '（測試模式）開場的第二句，引用第一段。', refs: first ? [first.clauses[0].id] : [] }
+      ],
+      points: opts.segments.slice(0, 3).map((s) => `（測試模式）${s.text.slice(0, 30)}`),
+      conclusion: '（測試模式）這裡會是一句總結。',
+      outro: [{ text: '（測試模式）這裡是收尾。', refs: [] }]
+    }
   }
   if (!opts.llm) throw new Error('還沒設定 AI 來源')
+  // 太長的文件每段只取開頭幾個分句
   const total = opts.segments.reduce((n, s) => n + s.text.length, 0)
   const per = total > SUMMARY_MAX_CHARS ? Math.max(80, Math.floor(SUMMARY_MAX_CHARS / opts.segments.length)) : Infinity
-  const body = opts.segments.map((s) => (s.text.length > per ? s.text.slice(0, per) + '…' : s.text)).join('\n\n')
+  const body = opts.segments
+    .map((s) => {
+      if (s.text.length <= per) return formatWithClauses(s)
+      const kept = s.clauses.filter((c) => c.start < per)
+      return formatWithClauses({ ...s, clauses: kept.length ? kept : s.clauses.slice(0, 1) }) + '…'
+    })
+    .join('\n\n')
   const { data } = await runJson<PageSummary>(opts.llm, {
     system: SUMMARY_SYSTEM,
     messages: [{ role: 'user', parts: [{ type: 'text', text: `文件標題：${opts.title}\n${stylePrompt(opts.options)}\n\n原文：\n\n${body}` }] }],
@@ -203,9 +232,18 @@ export async function summarize(opts: {
     effort: 'medium',
     signal: opts.signal
   })
+  const said = (list: unknown): RawSentence[] =>
+    (Array.isArray(list) ? list : [])
+      .map((x: { text?: unknown; refs?: unknown }) => ({
+        text: fixCjkChars(String(x?.text ?? '').trim()),
+        refs: Array.isArray(x?.refs) ? x.refs.map(String) : []
+      }))
+      .filter((x) => x.text)
   return {
+    intro: said(data?.intro),
     points: (Array.isArray(data?.points) ? data.points : []).map((p) => fixCjkChars(String(p))).filter(Boolean),
-    conclusion: fixCjkChars(String(data?.conclusion ?? ''))
+    conclusion: fixCjkChars(String(data?.conclusion ?? '')),
+    outro: said(data?.outro)
   }
 }
 

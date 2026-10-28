@@ -55,14 +55,38 @@ export interface LectureItem {
   sentences?: ScriptSentence[]
   /** true：script 就是原文（原文朗讀），字的位置可以直接對到原頁面 */
   verbatim?: boolean
+  /** 開場、收尾、圖片解說：和逐段解說可能同一個 sourceId，用 key 區分（播放清單裡唯一） */
+  key?: string
+  /** 全頁講稿的開場或收尾：點原文跳過去時不會跳到這裡 */
+  lead?: 'intro' | 'outro'
 }
 
-/** 解讀範圍 */
+/** AI 回來的一句講稿和它在講的原文分句 id（開場、收尾可以引用整頁任何分句） */
+export interface RawSentence {
+  text: string
+  refs: string[]
+}
+
+/** 解讀的內部單位（各自快取）。使用者選的是 Coverage，全頁解讀＝開場和重點＋逐段＋圖片 */
 export type Scope = 'summary' | 'paragraphs' | 'images' | 'selection'
 
+/** 使用者選的解讀範圍：全頁解讀（預設）、只解讀選取的部分、只解析圖片。每一種都產出可以從頭播的講稿 */
+export type Coverage = 'page' | 'selection' | 'images'
+
+export const COVERAGE_SCOPES: Record<Coverage, Scope[]> = {
+  page: ['summary', 'paragraphs', 'images'],
+  selection: ['selection'],
+  images: ['images']
+}
+
 export interface PageSummary {
+  /** 側邊欄的重點清單 */
   points: string[]
   conclusion: string
+  /** 全頁講稿的開場（唸出來的版本：這頁在講什麼、重點是什麼） */
+  intro?: RawSentence[]
+  /** 收尾一兩句 */
+  outro?: RawSentence[]
 }
 
 export interface ImageNote {

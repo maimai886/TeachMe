@@ -83,7 +83,8 @@ export class LessonPlayer {
 
   /** 講稿陸續回來時呼叫；用段落 id 記住目前位置，前面的段落晚到也不會跑掉 */
   setItems(items: LectureItem[], generating: boolean): void {
-    const curId = this.items[this.state.index]?.sourceId
+    const cur = this.items[this.state.index]
+    const curId = cur && (cur.key ?? cur.sourceId)
     this.items = items
     this.generating = generating
     let index = this.state.index
@@ -94,7 +95,7 @@ export class LessonPlayer {
         this.target = null
       }
     } else if (curId) {
-      const i = items.findIndex((it) => it.sourceId === curId)
+      const i = items.findIndex((it) => (it.key ?? it.sourceId) === curId)
       if (i >= 0) index = i
     }
     if (index !== this.state.index) this.state = { ...this.state, index }
@@ -106,7 +107,7 @@ export class LessonPlayer {
 
   private indexAtOrAfter(segId: string): number {
     const at = this.host.order.get(segId) ?? 0
-    return this.items.findIndex((it) => (this.host.order.get(it.sourceId) ?? 0) >= at)
+    return this.items.findIndex((it) => !it.lead && (this.host.order.get(it.sourceId) ?? 0) >= at)
   }
 
   private units(item: LectureItem): Unit[] {
@@ -123,6 +124,12 @@ export class LessonPlayer {
     if (!item) return this.host.highlight({ segId: null })
     const unit: HighlightUnit = this.prefs?.highlight ?? 'clause'
     const seg = this.host.segments.get(item.sourceId)
+    // 沒有對應原文的句子（開場、收尾的總括）：收起高亮
+    if (!seg) {
+      if (this.lastCmdKey === '') return
+      this.lastCmdKey = ''
+      return this.host.highlight({ segId: null })
+    }
     let clauses: Range[] | null = null
     let word: Range | null = null
     if (seg && u?.part === 'script' && unit !== 'paragraph') {
@@ -318,7 +325,7 @@ export class LessonPlayer {
    * 那段還在解讀中：先等，回來後自動接著播。
    */
   jumpTo(segId: string, offset = 0): void {
-    const i = this.items.findIndex((it) => it.sourceId === segId)
+    const i = this.items.findIndex((it) => !it.lead && it.sourceId === segId)
     if (i < 0) {
       if (this.generating) {
         this.stop()

@@ -1,7 +1,8 @@
 // TeachMe 控制台（Side Panel）：跟著目前的分頁，抽正文、選解讀範圍、開始解讀（只有按下去才呼叫 AI）、
 // 播放、字幕、分析結果、提問、設定都在這裡。
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import type { CostEstimate, ImageNote, Interpretation, InterpretProgress, InterpretRequest, KeyStatus, LectureItem, PageContent, Scope, Segment } from '../shared/types'
+import { COVERAGE_SCOPES, type CostEstimate, type Coverage, type ImageNote, type Interpretation, type InterpretProgress, type InterpretRequest, type KeyStatus, type LectureItem, type PageContent, type Scope, type Segment } from '../shared/types'
+import { lessonPlaylist } from '../shared/playlist'
 import { pageKey } from '../shared/url'
 import { api } from '../api'
 import { isViewerUrl, toPage, type ExtractResult, type FromPage, type HighlightCmd, type HostAction } from '../messages'
@@ -11,14 +12,12 @@ import { DEFAULT_PREFS, lessonOptions, loadPrefs, savePrefs, type PlaybackPrefs 
 import { pickVoice, Speaker } from '../engine/speech'
 import { PlayerBar } from '../components/PlayerBar'
 import { ModeSwitch, PlaybackSettings } from '../components/PlaybackSettings'
-import { AskBox, ImagesCard, InterpretCard, NowCard, QaCard, SummaryCard } from '../components/Panel'
+import { AskBox, COVERAGE_LABELS, ImagesCard, InterpretCard, NowCard, QaCard, SummaryCard } from '../components/Panel'
 import { Settings } from '../components/Settings'
 import { MiniBar } from '../components/MiniBar'
 import { IconClose, IconRefresh, IconSettings } from '../components/Icons'
 
 const WEB_SEGMENTER_VERSION = 5
-/** 全頁重點當成一個播放單位時用的 id（原頁上沒有對應段落，不會高亮） */
-const SUMMARY_ID = '__summary'
 const IDLE: PlayerState = { status: 'idle', index: 0, part: 'script', sentence: null, word: null, qa: null, answerWord: null, error: null }
 const noop = () => () => {}
 
@@ -173,23 +172,12 @@ export default function App() {
   const request = (scopes: Scope[], selectedIds?: string[]): InterpretRequest | null =>
     page && { docKey: page.docKey, title: page.title, segments: page.segments, scopes, options: lessonOptions(prefsRef.current), selectedIds }
 
-  /** 全頁重點唸出來的樣子（只有重點、還沒有逐段講稿時，▶ 就唸這個） */
-  const summaryItem = (r: Interpretation): LectureItem | null => {
-    if (!r.summary?.points.length) return null
-    const text = [...r.summary.points.map((p, i) => `第${i + 1}，${p}`), r.summary.conclusion].filter(Boolean).join('。').replace(/。+/g, '。')
-    return { sourceId: SUMMARY_ID, script: text, extra: '' }
-  }
-
-  function playlistFor(r: Interpretation, m: typeof mode): LectureItem[] {
+  /** 解讀結果 → 從頭播到尾的清單（全頁解讀：開場 → 逐段，圖在原位 → 收尾）。bodyDone：逐段都回來了，才放收尾 */
+  function playlistFor(r: Interpretation, m: typeof mode, bodyDone: boolean): LectureItem[] {
     if (!page) return []
     if (m === 'original') return originalItems(page.segments)
-    if (r.items?.length) return r.items
-    if (r.selection?.length) return r.selection
-    const sum = summaryItem(r)
-    return sum ? [sum] : []
+    return lessonPlaylist(r, page.segments, prefsRef.current.coverage, bodyDone)
   }
-
-  const playlist = (r: Interpretation): LectureItem[] => playlistFor(r, mode)
 
   // 頁面、講法、風格變了：重建播放引擎，讀已經解讀過的部分（不呼叫 AI）
   useEffect(() => {
@@ -208,13 +196,13 @@ export default function App() {
     void (async () => {
       const voices = await Speaker.voices()
       p.voices = { tw: pickVoice(voices, prefsRef.current.voiceTW, false), cn: pickVoice(voices, prefsRef.current.voiceCN, true) }
-      const req = request(prefsRef.current.scopes)
+      const req = request(COVERAGE_SCOPES[prefsRef.current.coverage])
       const loaded = req ? ((await chrome.runtime.sendMessage({ bg: 'load', req })) as { result: Interpretation; complete: Scope[] }) : null
       if (cancelled) return
       const r = loaded?.result ?? {}
       setResult(r)
       setComplete(loaded?.complete ?? [])
-      p.setItems(playlistFor(r, mode), false)
+      p.setItems(playlistFor(r, mode, (loaded?.complete ?? []).includes('paragraphs')), false)
       playerRef.current?.dispose()
       playerRef.current = p
       ;(window as unknown as { __tmPlayer: LessonPlayer }).__tmPlayer = p // 除錯用
@@ -223,7 +211,7 @@ export default function App() {
     return () => {
       cancelled = true
     }
-  }, [page, mode, prefs.style, prefs.detail, prefs.customStyle])
+  }, [page, mode, prefs.coverage, prefs.style, prefs.detail, prefs.customStyle])
 
   useEffect(() => {
     if (player) {
@@ -251,20 +239,19 @@ export default function App() {
   // ---------- 費用估算（不呼叫 AI） ----------
   useEffect(() => {
     if (!page || mode !== 'explain') return setEstimate(null)
-    const req = request(prefs.scopes)
+    const req = request(COVERAGE_SCOPES[prefs.coverage])
     if (!req) return
     let cancelled = false
     void chrome.runtime.sendMessage({ bg: 'estimate', req }).then((e: CostEstimate) => !cancelled && setEstimate(e))
     return () => {
       cancelled = true
     }
-  }, [page, mode, prefs.scopes, prefs.style, prefs.detail, prefs.customStyle, keyStatus, running])
+  }, [page, mode, prefs.coverage, prefs.style, prefs.detail, prefs.customStyle, keyStatus, running])
 
   // ---------- 開始解讀（唯一會呼叫 AI 的地方） ----------
-  const startInterpret = async (scopesOverride?: Scope[]): Promise<boolean> => {
+  const startInterpret = async (): Promise<boolean> => {
     if (!page || !tab) return false
-    const scopes = scopesOverride ?? prefs.scopes
-    if (scopesOverride && scopesOverride.join() !== prefs.scopes.join()) changePrefs({ ...prefs, scopes: scopesOverride })
+    const scopes = COVERAGE_SCOPES[prefs.coverage]
     setError(null)
     setNotice(null)
     let selectedIds: string[] | undefined
@@ -286,6 +273,7 @@ export default function App() {
         setRunning(false)
         portRef.current = null
         port.disconnect()
+        playerRef.current?.setItems(playlistFor(resultRef.current, mode, true), false)
         return
       }
       setResult(m.result)
@@ -293,12 +281,13 @@ export default function App() {
       if (m.error) setError(m.error)
       if (m.notice) setNotice(m.notice)
       if (m.done) setComplete((c) => (c.includes(m.scope) ? c : [...c, m.scope]))
-      const items = playlist(m.result)
-      playerRef.current?.setItems(items, !m.done || m.scope !== 'paragraphs')
+      resultRef.current = m.result
+      const allDone = m.done && m.scope === scopes[scopes.length - 1]
+      playerRef.current?.setItems(playlistFor(m.result, mode, allDone || (m.scope === 'paragraphs' && m.done)), !allDone)
     })
     port.onDisconnect.addListener(() => {
       setRunning(false)
-      playerRef.current?.setItems(playlist(resultRef.current), false)
+      playerRef.current?.setItems(playlistFor(resultRef.current, mode, false), false)
     })
     port.postMessage(req)
     return true
@@ -327,10 +316,11 @@ export default function App() {
     if (pageState !== 'ready') return { reason: pageError ?? '這一頁讀不到可以唸的文字', fix: tab ? { label: '重新讀取', run: () => void loadPage(tab) } : undefined }
     if ((player?.lectureItems.length ?? 0) > 0 || running) return null
     if (mode === 'explain') {
-      const scopes = prefs.scopes.includes('paragraphs') ? prefs.scopes : [...prefs.scopes, 'paragraphs' as Scope]
+      const cost = money(estimate)
+      // 舊版只做了重點（沒有開場講稿）的頁面，載入時當成沒解讀過；按 ▶ 就補做全頁講解
       return {
-        reason: complete.length ? '還沒有逐段解說可以播' : '還沒解讀這一頁',
-        fix: { label: complete.length ? '補做逐段解說' : '開始解讀', run: () => startInterpret(scopes), thenPlay: true }
+        reason: `${result.summary && !result.summary.intro?.length ? '這頁之前只做了重點，還沒有可以播的講解' : '還沒解讀這一頁'}${cost ? `（${cost}）` : ''}`,
+        fix: { label: result.summary ? '補做全頁講解' : '開始解讀', run: () => startInterpret(), thenPlay: true }
       }
     }
     return { reason: '這一頁找不到可以唸的段落' }
@@ -381,10 +371,11 @@ export default function App() {
     showFigure(n.sourceId)
     player?.playOnce({ sourceId: n.sourceId, script: n.explanation, extra: '' })
   }
-  const playSummary = () => {
-    if (!result.summary) return
-    const text = [...result.summary.points.map((p, i) => `第${i + 1}，${p}`), result.summary.conclusion].filter(Boolean).join('。')
-    player?.playOnce({ sourceId: '', script: text.replace(/。+/g, '。'), extra: '' })
+  /** 重點清單旁的 ▶：從開場開始播 */
+  const playFromStart = () => {
+    if (!player?.lectureItems.length) return
+    player.seek(0)
+    if (player.state.status === 'idle' || player.state.status === 'paused' || player.state.status === 'finished') void togglePlay()
   }
 
   const items = player?.lectureItems ?? []
@@ -393,14 +384,17 @@ export default function App() {
     ? '解讀中…'
     : mode === 'original'
       ? '原文朗讀（不用 AI）'
-      : complete.length
-        ? `已解讀：${complete.map((s) => ({ summary: '重點', paragraphs: '逐段', images: '圖片', selection: '選取' })[s]).join('、')}`
-        : '新頁面，尚未解讀'
+      : COVERAGE_SCOPES[prefs.coverage].every((sc) => complete.includes(sc))
+        ? `已解讀（${COVERAGE_LABELS[prefs.coverage].label}）`
+        : complete.length || items.length
+          ? '解讀到一半，按「開始解讀」接著做'
+          : '新頁面，尚未解讀'
   const blocker = playBlocker()
   const playHint = blocker && { reason: blocker.reason, fixLabel: blocker.fix?.label }
-  const needInterpret = mode === 'explain' && !prefs.scopes.every((sc) => complete.includes(sc))
-  const money = (e: CostEstimate | null) =>
-    !e ? '' : `${e.chars.toLocaleString()} 字${e.images ? `、${e.images} 張圖` : ''}・${e.usd === null ? '費用依官方價格' : e.usd === 0 ? '免費' : `約 US$${e.usd.toFixed(3)}`}`
+  const needInterpret = mode === 'explain' && !COVERAGE_SCOPES[prefs.coverage].every((sc) => complete.includes(sc))
+  function money(e: CostEstimate | null) {
+    return !e ? '' : `${e.chars.toLocaleString()} 字${e.images ? `、${e.images} 張圖` : ''}・${e.usd === null ? '費用依官方價格' : e.usd === 0 ? '免費' : `約 US$${e.usd.toFixed(3)}`}`
+  }
 
   // 小播放列（預設）：原網頁是主角，介面只留基本操作
   if (layout === 'mini') {
@@ -430,6 +424,8 @@ export default function App() {
         noAi={noAi}
         rate={prefs.rate}
         needInterpret={needInterpret}
+        coverage={prefs.coverage}
+        onCoverage={(c) => changePrefs({ ...prefs, coverage: c })}
         running={running}
         progress={progress}
         estimateText={money(estimate)}
@@ -550,8 +546,9 @@ export default function App() {
             </div>
             {mode === 'explain' && (
               <InterpretCard
-                scopes={prefs.scopes}
-                onScopes={(s) => changePrefs({ ...prefs, scopes: s })}
+                coverage={prefs.coverage}
+                onCoverage={(c) => changePrefs({ ...prefs, coverage: c })}
+                done={!needInterpret}
                 estimate={estimate}
                 running={running}
                 progress={progress}
@@ -583,7 +580,7 @@ export default function App() {
                 onPick={(s, part) => player?.jumpToSentence(s, part)}
               />
             )}
-            {mode === 'explain' && result.summary && <SummaryCard summary={result.summary} onPlay={playSummary} />}
+            {mode === 'explain' && result.summary && <SummaryCard summary={result.summary} onPlay={playFromStart} />}
             {mode === 'explain' && result.images && result.images.length > 0 && (
               <ImagesCard notes={result.images} onShow={showFigure} onPlay={playNote} />
             )}
@@ -595,7 +592,7 @@ export default function App() {
                     ? `找到 ${items.length} 段。按上方 ▶ 開始逐字朗讀。`
                     : items.length
                       ? `${items.length} 段解說準備好了，按上方 ▶ 開始。`
-                      : '選好解讀範圍按「開始解讀」，第一批回來就能開始播。'}
+                      : '按「開始解讀」（或直接按 ▶），第一批回來就從開場開始播。'}
                 </p>
                 <ul className="tips">
                   <li><kbd>{prefs.toggleKey === ' ' ? '空白鍵' : prefs.toggleKey.toUpperCase()}</kbd> 暫停／繼續（網頁上也可以）</li>

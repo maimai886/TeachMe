@@ -1,26 +1,50 @@
-// 側邊面板的區塊：解讀範圍＋開始解讀、全頁重點、圖片解析、正在講（字幕）、提問。
+// 側邊面板的區塊：開始解讀（範圍在小箭頭裡）、全頁重點、圖片解析、正在講（字幕）、提問。
 import { useEffect, useRef, useState } from 'react'
-import type { CostEstimate, ImageNote, LectureItem, PageSummary, Scope } from '../shared/types'
+import type { CostEstimate, Coverage, ImageNote, LectureItem, PageSummary } from '../shared/types'
 import type { PlayerState } from '../engine/player'
 import type { Range } from '../shared/sentences'
 import { utterancesOf } from '../shared/sentences'
 import { toTraditional } from '../shared/chinese'
 import { IconClose, IconPlay, IconSend, IconSpark } from './Icons'
 
-export const SCOPE_LABELS: Record<Scope, { label: string; hint: string }> = {
-  summary: { label: '全頁重點', hint: '3～7 個重點加一句總結' },
-  paragraphs: { label: '逐段解說', hint: '每段的白話解說，對應原文分句' },
-  images: { label: '圖片解析', hint: '每張圖在表達什麼' },
-  selection: { label: '只解讀選取的部分', hint: '先在網頁上反白一段文字' }
+export const COVERAGE_LABELS: Record<Coverage, { label: string; hint: string }> = {
+  page: { label: '全頁解讀', hint: '開場重點 → 逐段講解，圖片在原位講 → 收尾' },
+  selection: { label: '只解讀選取的部分', hint: '先在網頁上反白一段文字' },
+  images: { label: '只解析圖片', hint: '依序講每張圖' }
 }
 
 const money = (usd: number | null) =>
   usd === null ? '費用依官方價格' : usd === 0 ? '免費' : usd < 0.01 ? '不到 US$0.01' : `約 US$${usd.toFixed(usd < 1 ? 3 : 2)}`
 
-/** 解讀範圍＋開始解讀（AI 只有按這個才會被呼叫） */
+/** 範圍選單：收在「開始解讀」旁邊的小箭頭裡，預設全頁解讀不用選 */
+export function CoverageMenu(props: { coverage: Coverage; onCoverage: (c: Coverage) => void; hasSelection?: boolean; onClose: () => void }) {
+  return (
+    <div className="coverage-menu" role="menu" onKeyDown={(e) => e.key === 'Escape' && props.onClose()}>
+      {(Object.keys(COVERAGE_LABELS) as Coverage[]).map((c) => (
+        <button
+          key={c}
+          role="menuitemradio"
+          aria-checked={props.coverage === c}
+          className={`coverage-item ${props.coverage === c ? 'on' : ''}`}
+          onClick={() => {
+            props.onCoverage(c)
+            props.onClose()
+          }}
+        >
+          <b>{COVERAGE_LABELS[c].label}</b>
+          <em>{c === 'selection' && props.hasSelection === false ? '網頁上還沒有反白的文字' : COVERAGE_LABELS[c].hint}</em>
+        </button>
+      ))}
+    </div>
+  )
+}
+
+/** 開始解讀（AI 只有按這個才會被呼叫）；範圍在旁邊的小箭頭裡 */
 export function InterpretCard(props: {
-  scopes: Scope[]
-  onScopes: (s: Scope[]) => void
+  coverage: Coverage
+  onCoverage: (c: Coverage) => void
+  /** 這個範圍都解讀過了 */
+  done: boolean
   estimate: CostEstimate | null
   running: boolean
   progress: number
@@ -29,26 +53,10 @@ export function InterpretCard(props: {
   onStart: () => void
   onStop: () => void
 }) {
-  const todo = props.scopes.filter((s) => !props.estimate?.cached.includes(s))
-  const allCached = props.scopes.length > 0 && todo.length === 0
+  const [menu, setMenu] = useState(false)
   return (
     <section className="card interpret">
-      <div className="card-label">解讀範圍</div>
-      <div className="scope-grid">
-        {(Object.keys(SCOPE_LABELS) as Scope[]).map((s) => (
-          <label key={s} className={`scope ${props.scopes.includes(s) ? 'on' : ''} ${s === 'selection' && !props.hasSelection ? 'dim' : ''}`}>
-            <input
-              type="checkbox"
-              checked={props.scopes.includes(s)}
-              onChange={(e) => props.onScopes(e.target.checked ? [...props.scopes, s] : props.scopes.filter((x) => x !== s))}
-            />
-            <span>
-              <b>{SCOPE_LABELS[s].label}</b>
-              <em>{props.estimate?.cached.includes(s) ? '已解讀（本機）' : SCOPE_LABELS[s].hint}</em>
-            </span>
-          </label>
-        ))}
-      </div>
+      <div className="card-label">{COVERAGE_LABELS[props.coverage].label}</div>
       {props.running ? (
         <div className="interpret-row">
           <div className="mini-progress">
@@ -61,17 +69,23 @@ export function InterpretCard(props: {
       ) : (
         <div className="interpret-row">
           <span className="estimate">
-            {allCached
-              ? '都解讀過了，直接播'
+            {props.done
+              ? '解讀過了，按 ▶ 從頭播'
               : props.estimate
                 ? `${props.estimate.chars.toLocaleString()} 字${props.estimate.images ? `、${props.estimate.images} 張圖` : ''}・${money(props.estimate.usd)}`
                 : '計算中…'}
           </span>
-          <button className="btn primary" disabled={!props.scopes.length || allCached} onClick={props.onStart}>
-            開始解讀
-          </button>
+          <span className="split-btn">
+            <button className="btn primary" disabled={props.done} onClick={props.onStart}>
+              開始解讀
+            </button>
+            <button className="btn primary caret" onClick={() => setMenu((m) => !m)} aria-label="解讀範圍" aria-expanded={menu} title="解讀範圍">
+              ▾
+            </button>
+          </span>
         </div>
       )}
+      {menu && <CoverageMenu coverage={props.coverage} onCoverage={props.onCoverage} hasSelection={props.hasSelection} onClose={() => setMenu(false)} />}
       {props.error && (
         <div className="banner error">
           {props.error}

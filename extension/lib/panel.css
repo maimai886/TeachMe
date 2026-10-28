@@ -14,16 +14,6 @@
 .card-head { display: flex; align-items: center; justify-content: space-between; }
 .card-head .card-label { margin-bottom: 0; }
 
-.interpret .scope-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-.scope {
-  display: flex; gap: 8px; align-items: flex-start; padding: 8px; border-radius: 10px; border: 1px solid var(--line); cursor: pointer;
-}
-.scope.on { border-color: var(--accent); background: var(--accent-soft); }
-.scope.dim { opacity: 0.7; }
-.scope input { margin-top: 2px; accent-color: var(--accent); }
-.scope span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.scope b { font-size: 13px; }
-.scope em { font-style: normal; font-size: 11px; color: var(--muted); line-height: 1.35; }
 .interpret-row { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
 .estimate { flex: 1; font-size: 12px; color: var(--ink-2); }
 .mini-progress { flex: 1; height: 6px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
@@ -106,3 +96,19 @@ html.mini-layout #root { height: auto; position: fixed; right: 0; bottom: 0; }
 .mini-tip { font-size: 13px; color: var(--ink-2); }
 .mini-tip b { color: var(--accent); font-weight: 600; }
 .mini .icon-btn { width: 32px; height: 32px; }
+
+/* 開始解讀＋範圍小箭頭 */
+.split-btn { display: inline-flex; }
+.split-btn > .btn:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.split-btn > .btn.caret { border-top-left-radius: 0; border-bottom-left-radius: 0; padding: 0 7px; border-left: 1px solid rgba(255, 255, 255, 0.35); }
+.coverage-menu {
+  display: flex; flex-direction: column; gap: 2px; padding: 4px; background: var(--surface); border: 1px solid var(--line);
+  border-radius: 12px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14); animation: mini-in 0.18s ease-out;
+}
+.interpret .coverage-menu { margin-top: 8px; }
+.coverage-item { all: unset; cursor: pointer; display: flex; flex-direction: column; gap: 1px; padding: 6px 10px; border-radius: 8px; }
+.coverage-item b { font-size: 13px; color: var(--ink); }
+.coverage-item em { font-style: normal; font-size: 12px; color: var(--muted); }
+.coverage-item:hover { background: var(--surface-2); }
+.coverage-item.on { background: var(--accent-soft); }
+.mini .coverage-menu { width: 0; min-width: 100%; box-sizing: border-box; }

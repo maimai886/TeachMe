@@ -4,7 +4,8 @@
 import { useEffect, useRef, useState } from 'react'
 import type { PlayerState } from '../engine/player'
 import type { ReadMode } from '../shared/styles'
-import { useVoiceInput } from './Panel'
+import type { Coverage } from '../shared/types'
+import { CoverageMenu, useVoiceInput } from './Panel'
 import { IconAsk, IconClose, IconNext, IconPause, IconPlay, IconPrev, IconSend } from './Icons'
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2]
@@ -21,6 +22,9 @@ export function MiniBar(props: {
   playHint: { reason: string; fixLabel?: string } | null
   /** 白話解說還沒解讀（或沒解讀完）：顯示「開始解讀」 */
   needInterpret: boolean
+  /** 解讀範圍（預設全頁解讀；「開始解讀」旁的小箭頭可以改） */
+  coverage: Coverage
+  onCoverage: (c: Coverage) => void
   running: boolean
   progress: number
   estimateText: string
@@ -49,6 +53,7 @@ export function MiniBar(props: {
   const inputRef = useRef<HTMLInputElement>(null)
   const subRef = useRef<HTMLDivElement>(null)
   const [q, setQ] = useState('')
+  const [menu, setMenu] = useState(false)
   /** 切到提問模式前播放列的寬度：提問時維持一樣寬，不跳動 */
   const [barWidth, setBarWidth] = useState<number | null>(null)
   const playing = st.status === 'playing' || st.status === 'waiting'
@@ -188,6 +193,7 @@ export function MiniBar(props: {
           {props.playHint.fixLabel && <b>　按 ▶ {props.playHint.fixLabel}</b>}
         </div>
       )}
+      {menu && !asking && <CoverageMenu coverage={props.coverage} onCoverage={props.onCoverage} onClose={() => setMenu(false)} />}
       {(props.error || st.error || voice.micNote) && <div className="mini-card error">{props.error ?? st.error ?? voice.micNote}</div>}
       <div className={`mini-bar ${asking ? 'asking' : ''}`} ref={barRef} style={asking && barWidth ? { width: barWidth } : undefined}>
         {grip}
@@ -254,9 +260,14 @@ export function MiniBar(props: {
                 </button>
               ) : (
                 props.needInterpret && (
-                  <button className="btn primary mini-interpret" onClick={props.onInterpret} title={props.estimateText}>
-                    開始解讀
-                  </button>
+                  <span className="split-btn">
+                    <button className="btn primary mini-interpret" onClick={props.onInterpret} title={props.estimateText}>
+                      開始解讀
+                    </button>
+                    <button className="btn primary mini-interpret caret" onClick={() => setMenu((m) => !m)} aria-label="解讀範圍" aria-expanded={menu} title="解讀範圍">
+                      ▾
+                    </button>
+                  </span>
                 )
               ))}
             <span className="mini-status" title={props.status}>

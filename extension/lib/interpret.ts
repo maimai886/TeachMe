@@ -8,6 +8,7 @@ import { friendlyError, resolveTask, setDevBaseUrls, type ResolvedTask } from '.
 import { devBaseUrls, getLlmConfig, isFakeLlm, loadCache, saveCache, type CachedInterpretation } from './store'
 
 const SCOPES: Scope[] = ['summary', 'paragraphs', 'images', 'selection']
+// 「開始解讀」的範圍見 shared/types.ts 的 Coverage／COVERAGE_SCOPES
 
 function hash(s: string): string {
   let h = 5381
@@ -53,11 +54,16 @@ export async function loadInterpretation(
   for (const scope of SCOPES) {
     if (scope === 'selection' && !req.selectedIds?.length) continue
     const c = await loadCache(await cacheKey(scope, req))
-    if (!c || c.fingerprint !== fp) continue
+    if (!c || c.fingerprint !== fp || !isUsable(scope, c.result)) continue
     merge(result, scope, c.result)
     if (c.complete) complete.push(scope)
   }
   return { result, complete }
+}
+
+/** 舊版只有重點清單、沒有開場講稿的快取不算解讀過（重做全頁講解） */
+function isUsable(scope: Scope, r: Interpretation): boolean {
+  return scope !== 'summary' || !!r.summary?.intro?.length
 }
 
 function merge(into: Interpretation, scope: Scope, from: Interpretation): void {
@@ -114,109 +120,152 @@ export async function interpret(req: InterpretRequest, report: (p: InterpretProg
   const result: Interpretation = (await loadInterpretation(req)).result
   const imageCache = new Map<string, PreparedImage | null>()
   const budget = { left: MAX_IMAGES_PER_DOC }
+  const order = new Map(req.segments.map((s, i) => [s.id, i]))
+  const byOrder = <T extends { sourceId: string }>(a: T, b: T) => (order.get(a.sourceId) ?? 0) - (order.get(b.sourceId) ?? 0)
+  let notice: string | undefined
 
-  for (const scope of req.scopes) {
-    if (signal.aborted) return
+  // 每個範圍一筆快取
+  const entries = new Map<Scope, CachedInterpretation>()
+  const entryOf = async (scope: Scope) => {
+    const hit = entries.get(scope)
+    if (hit) return hit
     const key = await cacheKey(scope, req)
     const cached = await loadCache(key)
     const entry: CachedInterpretation =
-      cached && cached.fingerprint === fp
+      cached && cached.fingerprint === fp && isUsable(scope, cached.result)
         ? cached
         : { key, result: {}, covered: [], complete: false, model: await modelTag(), updatedAt: '', fingerprint: fp }
-    if (entry.complete) {
-      report({ docKey: req.docKey, scope, progress: 1, result, done: true })
-      continue
-    }
-    const save = async () => {
-      entry.updatedAt = new Date().toISOString()
-      await saveCache(entry)
-      merge(result, scope, entry.result)
-    }
-    try {
-      if (!fake && !llm) llm = await resolveTask('script')
-      const segs = segsFor(scope, req)
-      if (scope === 'summary') {
-        entry.result.summary = await summarize({ llm, fake, title: req.title, segments: segs, options: req.options, signal })
-        entry.complete = true
-        await save()
-        report({ docKey: req.docKey, scope, progress: 1, result, done: true })
-        continue
-      }
-      if (scope === 'images') {
-        const covered = new Set(entry.covered)
-        const todo = segs.filter((s) => !covered.has(s.id))
-        const order = new Map(req.segments.map((s, i) => [s.id, i]))
-        const context = new Map(
-          todo.map((s) => {
-            const i = order.get(s.id) ?? 0
-            const near = [req.segments[i - 1], req.segments[i + 1]].filter((x) => x && !x.figure).map((x) => x!.text.slice(0, 200))
-            return [s.id, near.join(' … ')]
-          })
-        )
-        let notice: string | undefined
-        for (const batch of chunkFigures(todo)) {
-          if (signal.aborted) return
-          const images = await prepareImages(batch, req.images, imageCache, budget)
-          const { notes, imagesDropped } = await explainImages({ llm, fake, title: req.title, figures: batch, context, images, options: req.options, signal })
-          if (imagesDropped) notice = `「${llm?.task.model}」不能看圖，圖片解析略過了（換一個能看圖的模型就可以）`
-          entry.result.images = [...(entry.result.images ?? []), ...notes].sort((a, b) => (order.get(a.sourceId) ?? 0) - (order.get(b.sourceId) ?? 0))
-          // PDF 的頁面畫面沒傳來就不算做過（下次再補）；網頁的圖下載失敗就算了，不要每次重試
-          for (const s of batch) if (!s.figure?.imageKey || req.images?.[s.figure.imageKey]) covered.add(s.id)
-          entry.covered = [...covered]
-          entry.complete = covered.size >= segs.length
-          await save()
-          report({ docKey: req.docKey, scope, progress: covered.size / Math.max(1, segs.length), result, done: entry.complete, notice })
-        }
-        if (!todo.length || covered.size >= segs.length) {
-          entry.complete = true
-          await save()
-          report({ docKey: req.docKey, scope, progress: 1, result, done: true, notice })
-        }
-        continue
-      }
-      // 逐段解說、選取範圍
-      const field = scope === 'paragraphs' ? 'items' : 'selection'
-      const covered = new Set(entry.covered)
-      const order = new Map(req.segments.map((s, i) => [s.id, i]))
-      const todo = segs.filter((s) => !covered.has(s.id))
-      for (const chunk of chunkText(todo)) {
-        if (signal.aborted) return
-        const firstIdx = order.get(chunk[0].id) ?? 0
-        const items = await explainParagraphs({
-          llm,
-          fake,
-          title: req.title,
-          chunk,
-          previous: textSegs(req.segments.slice(Math.max(0, firstIdx - 2), firstIdx)),
-          isFirst: firstIdx === 0,
-          options: req.options,
-          signal
-        })
-        const list: LectureItem[] = [...(entry.result[field] ?? []), ...items]
-        list.sort((a, b) => (order.get(a.sourceId) ?? 0) - (order.get(b.sourceId) ?? 0))
-        entry.result[field] = list
-        for (const s of chunk) covered.add(s.id)
-        entry.covered = [...covered]
-        entry.complete = covered.size >= segs.length
-        await save()
-        report({ docKey: req.docKey, scope, progress: covered.size / Math.max(1, segs.length), result, done: entry.complete })
-      }
-      if (!entry.complete) {
-        entry.complete = true
-        await save()
-      }
-      report({ docKey: req.docKey, scope, progress: 1, result, done: true })
-    } catch (e) {
-      if (signal.aborted) return
-      report({
-        docKey: req.docKey,
-        scope,
-        progress: 0,
-        result,
-        done: false,
-        error: friendlyError(e, llm?.task.provider, llm?.baseUrl, llm?.task.model)
+    entries.set(scope, entry)
+    return entry
+  }
+  const save = async (scope: Scope, entry: CachedInterpretation) => {
+    entry.updatedAt = new Date().toISOString()
+    await saveCache(entry)
+    merge(result, scope, entry.result)
+  }
+  const send = (scope: Scope, progress: number, done: boolean) => report({ docKey: req.docKey, scope, progress, result, done, notice })
+  const ai = async () => {
+    if (!fake && !llm) llm = await resolveTask('script')
+    return llm
+  }
+
+  /** 全頁講稿的開場、重點、收尾 */
+  const doSummary = async () => {
+    const entry = await entryOf('summary')
+    if (entry.complete) return
+    entry.result.summary = await summarize({ llm: await ai(), fake, title: req.title, segments: segsFor('summary', req), options: req.options, signal })
+    entry.complete = true
+    await save('summary', entry)
+  }
+
+  /** 講這幾張圖（已經講過的略過） */
+  const doImages = async (figs: Segment[], total: number) => {
+    const entry = await entryOf('images')
+    const covered = new Set(entry.covered)
+    const todo = figs.filter((s) => !covered.has(s.id))
+    if (!todo.length) return
+    const context = new Map(
+      todo.map((s) => {
+        const i = order.get(s.id) ?? 0
+        const near = [req.segments[i - 1], req.segments[i + 1]].filter((x) => x && !x.figure).map((x) => x!.text.slice(0, 200))
+        return [s.id, near.join(' … ')]
       })
-      return
+    )
+    for (const batch of chunkFigures(todo)) {
+      if (signal.aborted) return
+      const images = await prepareImages(batch, req.images, imageCache, budget)
+      const { notes, imagesDropped } = await explainImages({ llm: await ai(), fake, title: req.title, figures: batch, context, images, options: req.options, signal })
+      if (imagesDropped) notice = `「${(llm as ResolvedTask | null)?.task.model}」不能看圖，圖片解析略過了（換一個能看圖的模型就可以）`
+      entry.result.images = [...(entry.result.images ?? []), ...notes].sort(byOrder)
+      // PDF 的頁面畫面沒傳來就不算做過（下次再補）；網頁的圖下載失敗就算了，不要每次重試
+      for (const s of batch) if (!s.figure?.imageKey || req.images?.[s.figure.imageKey]) covered.add(s.id)
+      entry.covered = [...covered]
+      entry.complete = covered.size >= total
+      await save('images', entry)
     }
+  }
+
+  /** 逐段解說（或選取的段落），每批回來就回報；beforeChunk 在每批之前先做（全頁解讀：先講這批範圍裡的圖） */
+  const doParagraphs = async (scope: 'paragraphs' | 'selection', beforeChunk?: (lastIdx: number) => Promise<void>) => {
+    const entry = await entryOf(scope)
+    const field = scope === 'paragraphs' ? 'items' : 'selection'
+    const segs = segsFor(scope, req)
+    const covered = new Set(entry.covered)
+    const todo = segs.filter((s) => !covered.has(s.id))
+    for (const chunk of chunkText(todo)) {
+      if (signal.aborted) return
+      const firstIdx = order.get(chunk[0].id) ?? 0
+      await beforeChunk?.(order.get(chunk[chunk.length - 1].id) ?? 0)
+      if (signal.aborted) return
+      const items = await explainParagraphs({
+        llm: await ai(),
+        fake,
+        title: req.title,
+        chunk,
+        previous: textSegs(req.segments.slice(Math.max(0, firstIdx - 2), firstIdx)),
+        isFirst: firstIdx === 0 || chunk[0].id === segs[0]?.id,
+        afterIntro: scope === 'paragraphs',
+        options: req.options,
+        signal
+      })
+      entry.result[field] = [...(entry.result[field] ?? []), ...items].sort(byOrder)
+      for (const s of chunk) covered.add(s.id)
+      entry.covered = [...covered]
+      entry.complete = covered.size >= segs.length
+      await save(scope, entry)
+      send(scope, covered.size / Math.max(1, segs.length), false)
+    }
+    if (!entry.complete) {
+      entry.complete = true
+      await save(scope, entry)
+    }
+  }
+
+  const scopes = req.scopes
+  const last: Scope = scopes[scopes.length - 1]
+  try {
+    if (scopes.includes('paragraphs')) {
+      // 全頁解讀：開場 → 依原文順序逐段（每批之前先講這批範圍裡的圖）→ 剩下的圖；清單只會往後長，回來第一批就能從頭播
+      await doSummary()
+      send('summary', 0.05, false)
+      const figs = figureSegs(req.segments)
+      let doneUpTo = -1
+      const withImages = scopes.includes('images')
+      await doParagraphs('paragraphs', async (lastIdx) => {
+        if (!withImages) return
+        // 這批最後一段之前的圖，加上緊接在後面的圖（圖說常在圖的下一段）
+        const nextText = req.segments.findIndex((s, i) => i > lastIdx && !s.figure)
+        const until = nextText < 0 ? req.segments.length : nextText
+        await doImages(figs.filter((f) => { const i = order.get(f.id) ?? 0; return i > doneUpTo && i < until }), figs.length)
+        doneUpTo = until - 1
+      })
+      if (signal.aborted) return
+      if (withImages) {
+        await doImages(figs, figs.length)
+        const e = await entryOf('images')
+        if (!e.complete) {
+          e.complete = true
+          await save('images', e)
+        }
+      }
+    } else if (scopes.includes('selection')) {
+      await doParagraphs('selection')
+    } else if (scopes.includes('images')) {
+      const figs = figureSegs(req.segments)
+      for (const f of figs) {
+        if (signal.aborted) return
+        await doImages([f], figs.length)
+        send('images', ((await entryOf('images')).covered.length) / Math.max(1, figs.length), false)
+      }
+      const e = await entryOf('images')
+      e.complete = true
+      await save('images', e)
+    }
+    if (signal.aborted) return
+    for (const scope of scopes) send(scope, 1, true)
+  } catch (e) {
+    if (signal.aborted) return
+    const t = llm as ResolvedTask | null
+    report({ docKey: req.docKey, scope: last, progress: 0, result, done: false, error: friendlyError(e, t?.task.provider, t?.baseUrl, t?.task.model) })
   }
 }
